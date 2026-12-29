@@ -1,0 +1,18 @@
+# Dependências e build
+node_modules/
+dist/
+
+# Node portátil local (não subir para GitHub/Vercel)
+tools/
+
+# Variáveis de ambiente locais e Vercel CLI
+.env
+.env.local
+.env.*.local
+.vercel/
+
+# Logs e arquivos de sistema
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

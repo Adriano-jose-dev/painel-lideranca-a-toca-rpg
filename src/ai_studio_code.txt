@@ -1,0 +1,168 @@
+# Escopo Técnico e Funcional — Painel da Liderança (A Toca RPG)
+
+Documento de handoff para continuidade do projeto **Painel da Liderança — A Toca RPG** (MVP interativo em Português/pt-BR, atualmente sem backend externo e com persistência em `localStorage`).
+
+---
+
+## 1. Visão Geral e Stack Atual
+
+- **Aplicação:** Painel interno de gestão da liderança da comunidade **A Toca RPG**.
+- **Idioma:** 100% Português (pt-BR), incluindo formatação de datas (`dd/mm/aaaa`) e decimais com vírgula (`3,20`).
+- **Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (`@tailwindcss/vite`) + `lucide-react`.
+- **Persistência atual:** `localStorage` do navegador (chave `toca_rpg_painel_lideranca_v1`), com seed determinístico de dados iniciais e botão de restauração.
+- **Testes unitários:** `node:test` + `node:assert/strict` executados via `npx --yes tsx --test src/utils/tocaLogic.test.ts` (7 testes cobrindo cálculos DISC, validações, Top 3 Radar, regra dos checkpoints e criação/atualização de fichas).
+
+---
+
+## 2. Identidade Visual Obrigatória
+
+Estética acolhedora e sombria (fogueira / aldeia / nanquim), evitando visual corporativo frio ou neon.
+
+### Paleta de Cores
+| Papel | Hex | Nome |
+| :--- | :--- | :--- |
+| Fundo principal (canvas) | `#141210` | Preto Nanquim |
+| Cards, sidebar e divisórias | `#4A2B18` | Marrom Taverna |
+| Superfície secundária/recessada | `#2C1A0F` / `#141210` | Taverna Profundo / Nanquim |
+| Textos principais e leitura | `#EDE0D1` | Pergaminho Antigo |
+| Destaques, títulos e bordas finas | `#D99B26` | Dourado Fogueira |
+| Botões CTA, selos e alertas | `#8C2318` | Vermelho Urucum |
+| Hover e acentos secundários | `#9E532B` | Terracota |
+
+### Tipografia
+- **Título principal / Marca (`A Toca RPG`):** fallback display simulando `TocaRpg-Regular` (`"TocaRpg-Regular", "Cinzel Decorative", "Cinzel", Georgia, serif`).
+- **Títulos de seção / Módulos:** `Cinzel` (pesos `700` e `800`).
+- **Corpo, textos e formulários:** `Inter` (pesos `400`, `500` e `600`).
+- **Números, médias, datas e contadores:** `font-variant-numeric: tabular-nums`.
+
+### Ativo de Marca
+- Emblema oficial de A Toca RPG localizado em `/public/assets/aistudio/image_f056e4e6.png` (referenciado no front-end em `/assets/aistudio/image_f056e4e6.png`).
+
+---
+
+## 3. Arquitetura de Módulos e Funcionalidades Implementadas
+
+A interface usa um layout com **sidebar fixa à esquerda** no desktop (drawer responsivo no mobile), cabeçalho contextual e 3 módulos navegáveis:
+
+### Módulo A — Formulário DISC + Radar (Visão do Candidato)
+- **Identificação:**
+  - `Nome / Nick no Discord` (obrigatório)
+  - `Data` (obrigatório, padrão data atual)
+  - `Faixa Etária` (`18+` ou `14-17`)
+- **Parte 1 — 16 Cenários Comportamentais DISC:**
+  - Ambientados na rotina real de A Toca RPG (eventos, mediação em canais, oficinas, recepção de novatos, cancelamento de sessão, reuniões, etc.).
+  - **Regra obrigatória de sigilo:** nenhum indicador de gabarito (`D`, `I`, `S`, `C` ou nomes de perfil) é exibido no formulário. As opções aparecem apenas como `A`, `B`, `C`, `D` com mapeamento interno embaralhado por cenário.
+  - Em cada cenário, o candidato marca **1 opção `+` (Mais me representa)** e **1 opção `-` (Menos me representa)**.
+  - **Exclusão mútua:** não é permitido marcar a mesma alternativa em `+` e `-` (o botão oposto fica bloqueado/desabilitado automaticamente e também validado no submit).
+- **Parte 2 — Radar de Aptidões (8 itens, nota 1 a 5):**
+  1. Acolhimento & Hospitalidade
+  2. Mediação de Conflitos
+  3. Organização & Processos
+  4. Narração & Sistemas de RPG
+  5. Dinamização de Eventos
+  6. Comunicação & Escrita
+  7. Criação Visual & Estúdio
+  8. Constância & Cumprimento de Regras
+- **Cálculo e Integração ao Enviar:**
+  - Valida preenchimento completo (sem bypass silencioso) e rola automaticamente até o primeiro cenário/item pendente.
+  - Calcula totais por perfil (`mais`, `menos`, `saldo = mais - menos`, e percentual normalizado `((saldo + 16) / 32) * 100`), identifica **perfil predominante** e **traço secundário**.
+  - Destaca o **Top 3 do Radar de Aptidões** e exibe gráfico Radar em SVG.
+  - **Cria ou atualiza automaticamente a ficha** correspondente na Pasta da Equipe (comparação normalizada por nick do Discord; se já existir, atualiza DISC/Radar preservando checkpoints e alocação em "T").
+
+---
+
+### Módulo B — Pasta / Fichas da Equipe (Trilha de 90 Dias)
+- **Lista lateral de integrantes** com busca em tempo real (nome, nick ou cargo), resumo de perfil predominante e status do último checkpoint preenchido.
+- **Pré-populado com 2 exemplos:**
+  1. `Lívia "Tupã" Mendes (@tupa_mestra)` — Faixa `18+`, `Guardiã de Mesas (Dia 60)`, perfil `I`, checkpoints Dia 30 e Dia 60 aprovados (`4,00`), Alocação em "T" (`Mestres` + apoio em `Comunidade & Eventos`).
+  2. `Caio "Corvo" Arantes (@corvo_portaria)` — Faixa `14-17`, `Aprendiz de Portaria (Dia 30)`, perfil `C`, checkpoint Dia 30 com média `3,40` mas `Compliance = 3` (demonstrando o selo de alerta Vermelho Urucum), Alocação em "T" (`Portaria & Compliance` + apoio em `Artesãos & Estúdio Toca`).
+- **Cabeçalho da Ficha:** Nome, Nick no Discord, Faixa Etária (`14-17` ou `18+`), Cargo Atual e Data de Entrada — com edição inline e exclusão com confirmação.
+- **Aba 1 — DISC & Radar:**
+  - Barras horizontais D / I / S / C (saldo, `+`, `-`, `%` e destaque do predominante).
+  - Lista completa das 8 notas do Radar (1 a 5), Top 3 e gráfico Radar SVG.
+- **Aba 2 — Checkpoints da Trilha (Dias 30, 60 e 90):**
+  - Seletor dos 3 ciclos (`Dia 30`, `Dia 60`, `Dia 90`) com média e status de cada um.
+  - **5 critérios (nota 1 a 4):**
+    1. `Compliance & Segurança` *(critério-chave: obrigatório nota 4)*
+    2. `Presença & Constância`
+    3. `Qualidade de Execução`
+    4. `Comunicação & Colaboração`
+    5. `Cultura da Toca & Iniciativa`
+  - **Média automática** e **indicador de regra de aprovação:**
+    - Aprovado somente se: **5 critérios preenchidos** E **Média ≥ 3,20** E **nenhuma nota 1** E **Compliance = 4**.
+    - Exibe claramente quais condições foram cumpridas e lista objetivamente as pendências em alerta Vermelho Urucum quando reprovado/em acompanhamento.
+  - Campo de observações da liderança por checkpoint.
+- **Aba 3 — Alocação Final em "T":**
+  - Permite selecionar o **Pilar Vertical (Especialidade Principal)** e as **Frentes Horizontais (Apoio Transversal)** entre as 4 áreas obrigatórias:
+    - `Comunidade & Eventos`
+    - `Portaria & Compliance`
+    - `Mestres`
+    - `Artesãos & Estúdio Toca`
+  - Diagrama visual em "T", alerta informativo de supervisão 18+ caso um membro `14-17` seja alocado em `Portaria & Compliance`, e parecer final da liderança.
+
+---
+
+### Módulo C — Checklist Semanal & Calendário da Liderança
+- **Grade de Segunda a Domingo** (layout responsivo em 4+3 colunas no desktop para legibilidade sem quebra de palavras).
+- **Filtro por categoria:** `Todas`, `Comunidade & Eventos`, `Portaria & Compliance`, `Mestres`, `Artesãos & Estúdio Toca`, `Gestão Geral`.
+- **Barra de progresso semanal** (`X de Y tarefas concluídas`) e ação `Reabrir recorrentes` para reiniciar o ciclo semanal sem perder tarefas fixas.
+- **CRUD completo:**
+  - Criar tarefa (modal global ou botão `+` direto no dia) com: `Título`, `Dia da semana`, `Categoria` e `Recorrência semanal`.
+  - Checkbox de conclusão por tarefa.
+  - Editar tarefa existente.
+  - Excluir tarefa.
+- **Seed inicial:** inclui exemplo recorrente de domingo (`Conselho da Fogueira: revisar checkpoints 30/60/90 e fechar pauta da semana`) e outras 4 tarefas distribuídas na semana.
+
+---
+
+## 4. Estrutura de Arquivos do Projeto
+
+```text
+/
+├── index.html                        # Metadados, pt-BR e Google Fonts (Cinzel, Cinzel Decorative, Inter)
+├── public/assets/aistudio/
+│   └── image_f056e4e6.png            # Emblema oficial A Toca RPG
+└── src/
+    ├── index.css                     # Tokens Tailwind v4, fontes, fundo nanquim/fogueira, focus-visible
+    ├── main.tsx                      # Entry point React
+    ├── App.tsx                       # Shell principal, navegação entre módulos e estado persistido
+    ├── types/
+    │   └── toca.ts                   # Tipos TypeScript (DISC, Radar, Checkpoints, T-Allocation, Tasks)
+    ├── data/
+    │   ├── discQuestions.ts          # 16 cenários DISC, 8 aptidões Radar, 5 critérios Checkpoint, 4 áreas T
+    │   └── seedData.ts               # 2 integrantes iniciais + 5 tarefas semanais (incluindo domingo recorrente)
+    ├── utils/
+    │   ├── tocaLogic.ts              # Regras puras (cálculo DISC, Top 3 Radar, regra Checkpoint, upsert)
+    │   ├── tocaLogic.test.ts         # Suite de testes unitários (node:test)
+    │   └── storage.ts                # Persistência e reset em localStorage
+    └── components/
+        ├── Sidebar.tsx               # Navegação lateral, emblema, resumo e reset de dados iniciais
+        ├── RadarChartSvg.tsx         # Gráfico SVG de 8 eixos para o Radar de Aptidões
+        ├── DiscRadarForm.tsx         # Módulo A (Formulário DISC + Radar e tela de apuração)
+        ├── TeamFolder.tsx            # Módulo B (Lista, Cabeçalho, Abas 1/2/3 da Trilha de 90 Dias)
+        └── WeeklyChecklist.tsx       # Módulo C (Grade Segunda–Domingo e modal CRUD)
+```
+
+---
+
+## 5. Modelo de Dados (`localStorage`)
+
+```ts
+interface PersistedAppState {
+  members: TeamMember[];
+  tasks: WeeklyTask[];
+}
+```
+
+- `TeamMember`: `id`, `name`, `discordNick`, `ageBracket ('14-17' | '18+')`, `currentRole`, `entryDate`, `assessmentDate`, `disc` (`mais`, `menos`, `saldo`, `percent`, `predominant`, `secondary`), `radar` (`Record<string, number>`), `checkpoints` (`30 | 60 | 90` com 5 notas `1..4` + `notes` + `updatedAt`), `tAllocation` (`verticalSpecialty`, `horizontalSupport[]`, `notes`).
+- `WeeklyTask`: `id`, `title`, `day ('Segunda'..'Domingo')`, `category`, `recurringWeekly`, `completed`.
+
+---
+
+## 6. Sugestões de Próximos Passos (Evolução no Antigravity)
+
+1. **Backend e Persistência Compartilhada:** migrar `src/utils/storage.ts` para banco de dados em nuvem (ex.: Supabase / Firebase Firestore) com sincronização em tempo real entre toda a liderança.
+2. **Autenticação e Papéis (RBAC):** separar visão pública/link compartilhável do **Módulo A (Candidato)** da área restrita da liderança (**Módulos B e C**), protegida por login (Google ou Discord OAuth).
+3. **Fonte Oficial `TocaRpg-Regular`:** adicionar o arquivo `.woff2`/`.ttf` oficial em `@font-face` no `src/index.css` para substituir o fallback atual (`Cinzel Decorative`).
+4. **Exportação e Histórico:** exportar ficha individual da Trilha de 90 Dias em PDF/Markdown e manter histórico de revisões de checkpoints e ciclos semanais anteriores.
+5. **Integração Discord (Opcional):** webhook para notificar a liderança no servidor quando um novo candidato enviar o Formulário DISC + Radar ou quando um checkpoint atingir a data de 30/60/90 dias.

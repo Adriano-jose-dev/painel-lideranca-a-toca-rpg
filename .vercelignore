@@ -1,0 +1,9 @@
+# Evita enviar binários portáteis, dependências locais e docs no upload direto via Vercel CLI
+tools/
+node_modules/
+dist/
+.git/
+.vercel/
+.env
+.env.local
+*.log
