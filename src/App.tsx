@@ -20,11 +20,14 @@ function readPublicRouteParams(): {
     return { isCandidateMode: false, batchLabel: '', discordId: null, ticketId: null };
   }
   const params = new URLSearchParams(window.location.search);
+  const clampParam = (value: string | null, maxLen: number): string =>
+    (value ?? '').trim().slice(0, maxLen);
+
   return {
     isCandidateMode: params.get('modo') === 'candidato',
-    batchLabel: params.get('lote') ?? '',
-    discordId: params.get('discord_id')?.trim() || null,
-    ticketId: params.get('ticket_id')?.trim() || null,
+    batchLabel: clampParam(params.get('lote'), 80),
+    discordId: clampParam(params.get('discord_id'), 64) || null,
+    ticketId: clampParam(params.get('ticket_id'), 80) || null,
   };
 }
 

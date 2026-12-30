@@ -78,10 +78,10 @@ export function buildRawSubmissionRecord(
 
   return {
     ...input,
-    candidateInput: input.candidateInput.trim(),
-    batchLabel: input.batchLabel.trim(),
-    discord_id: input.discord_id?.trim() || null,
-    ticket_id: input.ticket_id?.trim() || null,
+    candidateInput: input.candidateInput.trim().slice(0, 160),
+    batchLabel: input.batchLabel.trim().slice(0, 80),
+    discord_id: input.discord_id?.trim().slice(0, 64) || null,
+    ticket_id: input.ticket_id?.trim().slice(0, 80) || null,
     id,
     submittedAt: timestampIso,
     status: 'pending_triage',
@@ -142,18 +142,98 @@ export function encodePortableSubmissionCode(record: PublicDiscSubmissionRecord)
   return `TOCA1:${encodeBase64Utf8(JSON.stringify(payload))}`;
 }
 
+const MAX_PORTABLE_CODE_LENGTH = 16384;
+const ALLOWED_DISC_LETTERS = new Set(['D', 'I', 'S', 'C', 'A', 'B']);
+const ALLOWED_RADAR_KEYS = new Set([
+  'r1',
+  'r2',
+  'r3',
+  'r4',
+  'r5',
+  'r6',
+  'r7',
+  'r8',
+  'acolhimento',
+  'eventos',
+  'constancia',
+  'organizacao',
+  'narracao',
+  'visual',
+  'comunicacao',
+  'mediacao',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeImportedRawAnswers(
+  raw: unknown
+): Record<number, { mais: OptionLetter; menos: OptionLetter }> {
+  if (!isPlainObject(raw)) {
+    throw new Error('Respostas DISC ausentes ou inválidas no comprovante.');
+  }
+  const clean: Record<number, { mais: OptionLetter; menos: OptionLetter }> = {};
+  let validCount = 0;
+
+  for (let id = 1; id <= 16; id += 1) {
+    const entry = raw[String(id)];
+    if (!isPlainObject(entry)) continue;
+    const mais = typeof entry.mais === 'string' ? entry.mais.trim().toUpperCase() : '';
+    const menos = typeof entry.menos === 'string' ? entry.menos.trim().toUpperCase() : '';
+    if (
+      ALLOWED_DISC_LETTERS.has(mais) &&
+      ALLOWED_DISC_LETTERS.has(menos) &&
+      mais !== menos
+    ) {
+      clean[id] = { mais: mais as OptionLetter, menos: menos as OptionLetter };
+      validCount += 1;
+    }
+  }
+
+  if (validCount === 0) {
+    throw new Error('Nenhuma resposta DISC válida encontrada no comprovante.');
+  }
+  return clean;
+}
+
+function sanitizeImportedRadar(raw: unknown): Record<string, number> {
+  if (!isPlainObject(raw)) {
+    throw new Error('Notas do Radar ausentes ou inválidas no comprovante.');
+  }
+  const clean: Record<string, number> = {};
+  let validCount = 0;
+
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_RADAR_KEYS.has(key)) continue;
+    const val = Number(raw[key]);
+    if (Number.isInteger(val) && val >= 1 && val <= 5) {
+      clean[key] = val;
+      validCount += 1;
+    }
+  }
+
+  if (validCount === 0) {
+    throw new Error('Nenhuma nota válida do Radar (1 a 5) encontrada no comprovante.');
+  }
+  return clean;
+}
+
 export function decodePortableSubmissionCode(code: string): PublicDiscSubmissionRecord {
   const trimmed = code.trim();
+  if (!trimmed || trimmed.length > MAX_PORTABLE_CODE_LENGTH) {
+    throw new Error('Código de comprovante vazio ou acima do limite permitido (16 KB).');
+  }
+
   const rawJson = trimmed.startsWith('TOCA1:')
     ? decodeBase64Utf8(trimmed.slice('TOCA1:'.length).trim())
     : trimmed;
 
-  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-
-  const rawAnswers = (parsed.respostas_disc ?? parsed.raw_answers) as
-    | PublicDiscSubmissionRecord['rawAnswers']
-    | undefined;
-  const radar = (parsed.radar_scores ?? parsed.radar) as Record<string, number> | undefined;
+  const parsedUnknown: unknown = JSON.parse(rawJson);
+  if (!isPlainObject(parsedUnknown)) {
+    throw new Error('Formato de comprovante inválido.');
+  }
+  const parsed = parsedUnknown;
 
   const candidateFromFields =
     typeof parsed.candidate_input === 'string' && parsed.candidate_input.trim()
@@ -168,9 +248,12 @@ export function decodePortableSubmissionCode(code: string): PublicDiscSubmission
       ? parsed.discord_nick.trim()
       : '';
 
-  if (!candidateFromFields || !rawAnswers || !radar) {
-    throw new Error('Código de comprovante inválido ou incompleto.');
+  if (!candidateFromFields) {
+    throw new Error('Código de comprovante inválido ou sem identificação do candidato.');
   }
+
+  const rawAnswers = sanitizeImportedRawAnswers(parsed.respostas_disc ?? parsed.raw_answers);
+  const radar = sanitizeImportedRadar(parsed.radar_scores ?? parsed.radar);
 
   const rawAge = parsed.faixa_etaria ?? parsed.age_bracket;
   const rawBatch = parsed.lote_codigo ?? parsed.batch_label;
@@ -179,29 +262,29 @@ export function decodePortableSubmissionCode(code: string): PublicDiscSubmission
 
   return {
     id:
-      typeof parsed.submission_id === 'string' && parsed.submission_id
-        ? parsed.submission_id
-        : typeof parsed.id === 'string' && parsed.id
-        ? parsed.id
+      typeof parsed.submission_id === 'string' && parsed.submission_id.trim()
+        ? parsed.submission_id.trim().slice(0, 80)
+        : typeof parsed.id === 'string' && parsed.id.trim()
+        ? parsed.id.trim().slice(0, 80)
         : `sub-imp-${Date.now()}`,
     submittedAt:
-      typeof parsed.submitted_at === 'string' && parsed.submitted_at
-        ? parsed.submitted_at
+      typeof parsed.submitted_at === 'string' && parsed.submitted_at.trim()
+        ? parsed.submitted_at.trim().slice(0, 40)
         : new Date().toISOString(),
-    candidateInput: candidateFromFields,
+    candidateInput: candidateFromFields.slice(0, 160),
     ageBracket: rawAge === '14-17' ? '14-17' : '18+',
     assessmentDate:
       typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
         ? rawDate.slice(0, 10)
         : new Date().toISOString().slice(0, 10),
-    batchLabel: typeof rawBatch === 'string' ? rawBatch : '',
+    batchLabel: typeof rawBatch === 'string' ? rawBatch.trim().slice(0, 80) : '',
     discord_id:
       typeof parsed.discord_id === 'string' && parsed.discord_id.trim()
-        ? parsed.discord_id.trim()
+        ? parsed.discord_id.trim().slice(0, 64)
         : null,
     ticket_id:
       typeof parsed.ticket_id === 'string' && parsed.ticket_id.trim()
-        ? parsed.ticket_id.trim()
+        ? parsed.ticket_id.trim().slice(0, 80)
         : null,
     rawAnswers,
     radar,

@@ -474,6 +474,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                     <input
                       id="candidate-input"
                       type="text"
+                      maxLength={120}
                       value={candidateInput}
                       onChange={(e) => setCandidateInput(e.target.value)}
                       placeholder='Ex.: Rafael "Lobo" Dias (@lobo_batedor)'

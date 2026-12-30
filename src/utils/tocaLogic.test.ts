@@ -1300,3 +1300,37 @@ test('28. SEC-04: Erro HTTP 401 do Postgres no envio público é sanitizado (nã
   assert.equal((receipt.networkError ?? '').includes('GRANT INSERT'), false);
   assert.equal((receipt.networkError ?? '').includes('disc_submissions'), false);
 });
+
+test('29. Micro-hardening TOCA1: rejeita códigos acima de 16 KB, formatos inválidos e descarta chaves estranhas', () => {
+  // Acima de 16 KB é rejeitado antes de decodificar
+  const oversized = `TOCA1:${'A'.repeat(17000)}`;
+  assert.throws(() => decodePortableSubmissionCode(oversized), /limite permitido/i);
+
+  // Array JSON ou objeto sem respostas válidas é rejeitado
+  assert.throws(() => decodePortableSubmissionCode('[]'), /inválido/i);
+
+  // Chaves extras/estranhas no JSON são filtradas e comprimentos são limitados
+  const noisyPayload = JSON.stringify({
+    candidate_input: `${'X'.repeat(220)}`,
+    lote_codigo: 'L'.repeat(120),
+    faixa_etaria: '18+',
+    respostas_disc: {
+      1: { mais: 'D', menos: 'C' },
+      99: { mais: 'D', menos: 'C' },
+      constructor: { mais: 'D', menos: 'C' },
+    },
+    radar_scores: {
+      r1: 5,
+      r2: 99,
+      estranha: 4,
+      __proto__: 5,
+    },
+  });
+
+  const decoded = decodePortableSubmissionCode(noisyPayload);
+  assert.equal(decoded.candidateInput.length, 160);
+  assert.equal(decoded.batchLabel.length, 80);
+  assert.deepEqual(Object.keys(decoded.rawAnswers), ['1']);
+  assert.deepEqual(Object.keys(decoded.radar), ['r1']);
+  assert.equal(decoded.radar.r1, 5);
+});
