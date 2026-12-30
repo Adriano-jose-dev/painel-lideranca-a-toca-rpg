@@ -8,14 +8,14 @@ Aplicação web interna criada para a gestão operacional da **Guarda Alta** da 
 
 ### Módulo A — Formulário DISC + Radar com Ingestão Anônima e Sigilo Real
 - **Link público sem login (`?modo=candidato&lote=...`):** abre apenas a página de coleta do candidato, sem sidebar, sem acesso a fichas e sem nenhum atalho de retorno ao painel administrativo.
-- **Isolamento de sigilo via code-splitting (`React.lazy`):** os textos públicos (`src/data/publicDiscForm.ts`) são separados fisicamente do gabarito (`src/data/discScoringKey.ts`). O bundle inicial carregado pelo candidato não contém regras de cálculo, siglas `D/I/S/C` nem módulos da Liderança.
-- **Payload pronto para Supabase e Bot de Tickets:** grava apenas respostas brutas (`A–D` + notas `1–5` do Radar) com suporte opcional a `discord_id` e `ticket_id` via URL, preparado para `INSERT` anônimo com RLS ou Edge Function / RPC (`src/services/publicIngestion.ts`).
+- **Isolamento de sigilo via code-splitting (`React.lazy`):** o formulário público (`src/data/publicDiscForm.ts`) segue integralmente a Parte 3.1/3.2 do documento oficial (16 cenários com alternativas `(D)`, `(I)`, `(S)`, `(C)` e 8 aptidões `R1`–`R8`), mantendo a **Seção 3.3 (Gabarito Rápido)** (`src/data/discScoringKey.ts`) e os módulos da Liderança fora do bundle inicial do candidato.
+- **Payload pronto para Supabase, Bot de Tickets e Comprovante Portátil (`TOCA1:`):** grava apenas respostas brutas com suporte opcional a `discord_id` e `ticket_id` via URL, preparado para `INSERT` anônimo com RLS ou Edge Function / RPC (`src/services/publicIngestion.ts`), além de gerar um comprovante portátil `TOCA1:<base64>` para importação entre aparelhos no MVP sem banco em nuvem.
 
 ### Módulo B — Pasta / Fichas da Guarda Alta (Trilha de 90 Dias)
-- **Fila de Triagem da Liderança:** recebe submissões brutas anônimas (com sincronização cross-tab), apura o DISC exclusivamente no ambiente da Liderança e gera fichas isoladas.
+- **Auto-ingestão imediata + Importar comprovante:** submissões do link público no mesmo navegador entram automaticamente na Pasta da Equipe; envios vindos de outro celular/PC podem ser importados na hora colando o comprovante `TOCA1:...`.
 - **Busca, filtro e ordenação:** busca em tempo real por nome, `@nick`, cargo ou lote, filtro de faixa etária (`18+` / `14-17`) e ordenação por **Data, Nome/Nick, Cargo, Faixa Etária e Média**.
-- **Checkpoints 30 / 60 / 90:** cálculo automático de média e validação estrita (`5 critérios`, média `≥ 3,20`, nenhuma nota `1` e `Compliance = 4`).
-- **Aba 3 — Motor de Cruzamento (`Autopercepção × Entrega Real`):** cruza DISC + Radar com as notas reais dos checkpoints, exibe o motivo explícito da recomendação e **bloqueia** alocar `Portaria & Compliance` como foco principal em caso de `Compliance < 4`, nota `1`, baixa constância (`≤ 2`) ou faixa etária `14–17`.
+- **Checkpoints 30 / 60 / 90 (`C1`–`C5`):** cálculo automático de média e validação estrita (`5 critérios oficiais`, média `≥ 3,20`, nenhuma nota `1` e `C5 Segurança e Compliance = 4`), com classificação em 3 faixas (`Apto`, `Meta SMART 30d` e `Encerrar ciclo`).
+- **Aba 3 — Motor Dinâmico do Perfil em "T" (`Foco A`, `Foco B`, `Foco C`):** cruza DISC + Radar (`T`) com desempenho real ponderado por recência (`P`, pesos progressivos `Dia 1` 100/0 → `CP30` 60/40 → `CP60` 35/65 → `CP90` 20/80), calcula convergência/distanciamento (`Δ = P − T`), aplica travas horizontais (`🔒 BLOQUEADO`, `🟡 RESTRITO`, `🟡 EM DESENVOLVIMENTO`, `🟢 LIBERADO`), recalcula **ao vivo** a Linha Vertical e exibe alerta de **`🔄 Mudança de Rota`**.
 
 ### Módulo C — Board de 7 Etapas da Guarda Alta & Calendário Anual
 - **7 etapas oficiais (estilo Trello / Jira / Azure DevOps):**
@@ -34,8 +34,8 @@ Aplicação web interna criada para a gestão operacional da **Guarda Alta** da 
 ## Stack & Arquitetura
 
 - **Front-end:** React 19 · TypeScript 5.8 · Vite 8 · Tailwind CSS v4 (`@tailwindcss/vite`) · `lucide-react`
-- **Persistência desacoplada:** `TocaDataRepository` (`src/services/tocaRepository.ts`) rodando em `localStorage` no MVP (com migração automática de schema até v3, backup JSON e PIN leve opcional para a Liderança), pronto para trocar o adapter para **Supabase** ou **Firebase**.
-- **Testes automatizados:** `18` testes unitários com `node:test` + `node:assert/strict` (`src/utils/tocaLogic.test.ts`).
+- **Persistência desacoplada:** `TocaDataRepository` (`src/services/tocaRepository.ts`) rodando em `localStorage` no MVP (com migração automática de schema até v4, backup JSON e PIN leve opcional para a Liderança), pronto para trocar o adapter para **Supabase** ou **Firebase**.
+- **Testes automatizados:** `20` testes unitários com `node:test` + `node:assert/strict` (`src/utils/tocaLogic.test.ts`).
 
 ---
 

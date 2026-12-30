@@ -8,13 +8,9 @@ import type {
 /**
  * CAMADA DE INGESTÃO ANÔNIMA (WRITE-ONLY) PARA O FORMULÁRIO PÚBLICO (?modo=candidato).
  *
- * Princípios de sigilo e arquitetura:
- * - Este módulo NÃO importa gabarito DISC, lógica de cálculo, dados mockados nem fichas da equipe.
- * - No MVP local, grava apenas na fila isolada de triagem (`toca_rpg_public_submissions_queue_v1`)
- *   sem jamais ler `toca_rpg_painel_lideranca_v1`.
- * - Quando `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` estiverem configurados, envia via:
- *   (a) Supabase Edge Function / RPC (`submit_disc_assessment`) com cálculo 100% server-side; OU
- *   (b) INSERT anônimo write-only em `public_disc_submissions` (`Prefer: return=minimal`, RLS sem SELECT).
+ * - Não importa gabarito interpretativo (Seção 3.3), lógica de cálculo nem fichas da equipe.
+ * - No MVP local (sem Supabase configurado), grava na fila isolada `toca_rpg_public_submissions_queue_v1`
+ *   e gera também um código portátil (`TOCA1:...`) para envio entre dispositivos diferentes até o Supabase entrar.
  */
 export const INGESTION_QUEUE_STORAGE_KEY = 'toca_rpg_public_submissions_queue_v1';
 
@@ -62,10 +58,6 @@ export function buildRawSubmissionRecord(
   };
 }
 
-/**
- * Converte o registro bruto para o formato snake_case esperado pelo Supabase
- * (tabela `public_disc_submissions` com RLS de INSERT anônimo ou Edge Function `submit-disc-assessment`).
- */
 export function buildSupabaseIngestionPayload(
   record: PublicDiscSubmissionRecord
 ): SupabaseIngestionPayload {
@@ -85,6 +77,63 @@ export function buildSupabaseIngestionPayload(
   };
 }
 
+function encodeBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return globalThis.btoa(bin);
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const bin = globalThis.atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Codifica apenas o payload bruto de submissão (sem gabarito!) em um comprovante portátil
+ * copiável (`TOCA1:<base64>`) para permitir testar entre dispositivos antes do Supabase.
+ */
+export function encodePortableSubmissionCode(record: PublicDiscSubmissionRecord): string {
+  const payload = buildSupabaseIngestionPayload(record);
+  return `TOCA1:${encodeBase64Utf8(JSON.stringify(payload))}`;
+}
+
+export function decodePortableSubmissionCode(code: string): PublicDiscSubmissionRecord {
+  const trimmed = code.trim();
+  const rawJson = trimmed.startsWith('TOCA1:')
+    ? decodeBase64Utf8(trimmed.slice('TOCA1:'.length).trim())
+    : trimmed;
+
+  const parsed = JSON.parse(rawJson) as Partial<SupabaseIngestionPayload>;
+  if (!parsed.candidate_input || !parsed.raw_answers || !parsed.radar_scores) {
+    throw new Error('Código de comprovante inválido ou incompleto.');
+  }
+
+  return {
+    id: parsed.submission_id || `sub-imp-${Date.now()}`,
+    submittedAt: parsed.submitted_at || new Date().toISOString(),
+    candidateInput: String(parsed.candidate_input).trim(),
+    ageBracket: parsed.age_bracket === '14-17' ? '14-17' : '18+',
+    assessmentDate: parsed.assessment_date || new Date().toISOString().slice(0, 10),
+    batchLabel: parsed.batch_label ?? '',
+    discord_id: parsed.discord_id ?? null,
+    ticket_id: parsed.ticket_id ?? null,
+    rawAnswers: parsed.raw_answers as PublicDiscSubmissionRecord['rawAnswers'],
+    radar: parsed.radar_scores,
+    source: parsed.source === 'leadership_form' ? 'leadership_form' : 'public_link',
+    status: 'pending_triage',
+    processingMode: 'triage_queue',
+    processedAt: null,
+    processedMemberId: null,
+  };
+}
+
 function readEnvIngestionConfig(): PublicIngestionConfig {
   const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
   const supabaseUrl = env?.VITE_SUPABASE_URL?.trim();
@@ -98,7 +147,8 @@ function readEnvIngestionConfig(): PublicIngestionConfig {
       supabaseUrl: supabaseUrl.replace(/\/+$/, ''),
       supabaseAnonKey,
       mode,
-      edgeFunctionPath: env?.VITE_SUPABASE_EDGE_FN_PATH?.trim() || '/functions/v1/submit-disc-assessment',
+      edgeFunctionPath:
+        env?.VITE_SUPABASE_EDGE_FN_PATH?.trim() || '/functions/v1/submit-disc-assessment',
       tableName: env?.VITE_SUPABASE_SUBMISSIONS_TABLE?.trim() || 'public_disc_submissions',
     };
   }
@@ -121,9 +171,6 @@ function appendToLocalIngestionQueue(record: PublicDiscSubmissionRecord): void {
   }
 }
 
-/**
- * Ponto único de ingestão anônima do Módulo A (sem autenticação, sem leitura de fichas e sem gabarito).
- */
 export async function submitPublicDiscSubmission(
   input: RawDiscSubmissionInput,
   configOverride?: PublicIngestionConfig
@@ -134,6 +181,7 @@ export async function submitPublicDiscSubmission(
 
   const record = buildRawSubmissionRecord(input, processingMode);
   const supabasePayload = buildSupabaseIngestionPayload(record);
+  const portableCode = encodePortableSubmissionCode(record);
 
   if (config.supabaseUrl && config.supabaseAnonKey && config.mode === 'supabase_edge_rpc') {
     const endpoint = `${config.supabaseUrl}${config.edgeFunctionPath ?? '/functions/v1/submit-disc-assessment'}`;
@@ -159,6 +207,7 @@ export async function submitPublicDiscSubmission(
         status: 'pending_triage',
         processingMode: 'supabase_edge_rpc',
         destination: 'Supabase Edge Function / RPC (cálculo no servidor)',
+        portableCode,
       },
     };
   }
@@ -172,7 +221,6 @@ export async function submitPublicDiscSubmission(
         'Content-Type': 'application/json',
         apikey: config.supabaseAnonKey,
         Authorization: `Bearer ${config.supabaseAnonKey}`,
-        // Write-only: não tenta retornar linhas nem exige política SELECT para anon
         Prefer: 'return=minimal',
       },
       body: JSON.stringify(supabasePayload),
@@ -190,11 +238,11 @@ export async function submitPublicDiscSubmission(
         status: 'pending_triage',
         processingMode: 'triage_queue',
         destination: `Supabase INSERT anônimo (${table})`,
+        portableCode,
       },
     };
   }
 
-  // Fallback MVP local: grava somente na fila isolada de triagem (sem ler nem alterar fichas da Liderança)
   appendToLocalIngestionQueue(record);
 
   return {
@@ -205,6 +253,7 @@ export async function submitPublicDiscSubmission(
       status: 'pending_triage',
       processingMode: 'triage_queue',
       destination: 'Fila local de triagem da Liderança (pronta para Supabase INSERT anônimo)',
+      portableCode,
     },
   };
 }

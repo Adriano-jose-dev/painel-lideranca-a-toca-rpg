@@ -1,9 +1,14 @@
 import { DISC_SCENARIOS } from '../data/discQuestions.ts';
 import { createSeedState } from '../data/seedData.ts';
 import type {
+  CheckpointCycle,
+  CheckpointEntry,
+  DiscTrait,
+  FocusId,
   IngestionReceipt,
   LeadershipAccessConfig,
   LegacyTaskStatus,
+  OptionLetter,
   PersistedAppState,
   PublicDiscSubmissionRecord,
   RawDiscSubmissionInput,
@@ -24,6 +29,8 @@ import {
   INGESTION_QUEUE_STORAGE_KEY,
   buildRawSubmissionRecord,
   buildSupabaseIngestionPayload,
+  decodePortableSubmissionCode,
+  encodePortableSubmissionCode,
   submitPublicDiscSubmission,
 } from './publicIngestion.ts';
 
@@ -31,13 +38,15 @@ export {
   INGESTION_QUEUE_STORAGE_KEY,
   buildRawSubmissionRecord,
   buildSupabaseIngestionPayload,
+  decodePortableSubmissionCode,
+  encodePortableSubmissionCode,
   submitPublicDiscSubmission,
 };
 
 export const STORAGE_KEY = 'toca_rpg_painel_lideranca_v1';
 export const LEADERSHIP_ACCESS_STORAGE_KEY = 'toca_rpg_leadership_access_v1';
 export const LEADERSHIP_SESSION_KEY = 'toca_rpg_leadership_unlocked_v1';
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 const VALID_NEW_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
   'missao',
@@ -70,6 +79,54 @@ const VALID_REACTIONS: ReadonlySet<TaskReaction> = new Set<TaskReaction>([
   '🏁',
 ]);
 
+const LEGACY_RADAR_KEY_MAP: Record<string, string> = {
+  acolhimento: 'r1',
+  eventos: 'r2',
+  constancia: 'r3',
+  organizacao: 'r4',
+  narracao: 'r5',
+  visual: 'r6',
+  comunicacao: 'r7',
+  mediacao: 'r8',
+};
+
+const LEGACY_CHECKPOINT_KEY_MAP: Record<string, string> = {
+  presenca: 'c1',
+  cultura: 'c2',
+  comunicacao: 'c3',
+  qualidade: 'c4',
+  compliance: 'c5',
+};
+
+const LEGACY_FOCUS_MAP: Record<string, FocusId> = {
+  FOCO_A: 'FOCO_A',
+  FOCO_B: 'FOCO_B',
+  FOCO_C: 'FOCO_C',
+  'Comunidade & Eventos': 'FOCO_A',
+  'Portaria & Compliance': 'FOCO_B',
+  Mestres: 'FOCO_C',
+  'Artesãos & Estúdio Toca': 'FOCO_C',
+};
+
+const LEGACY_ABCD_MAP: Record<number, Record<string, DiscTrait>> = {
+  1: { A: 'I', B: 'C', C: 'D', D: 'S' },
+  2: { A: 'S', B: 'D', C: 'C', D: 'I' },
+  3: { A: 'C', B: 'S', C: 'I', D: 'D' },
+  4: { A: 'D', B: 'I', C: 'S', D: 'C' },
+  5: { A: 'S', B: 'C', C: 'I', D: 'D' },
+  6: { A: 'C', B: 'D', C: 'S', D: 'I' },
+  7: { A: 'I', B: 'S', C: 'D', D: 'C' },
+  8: { A: 'D', B: 'C', C: 'I', D: 'S' },
+  9: { A: 'S', B: 'I', C: 'C', D: 'D' },
+  10: { A: 'I', B: 'D', C: 'S', D: 'C' },
+  11: { A: 'C', B: 'S', C: 'D', D: 'I' },
+  12: { A: 'D', B: 'I', C: 'C', D: 'S' },
+  13: { A: 'S', B: 'C', C: 'D', D: 'I' },
+  14: { A: 'I', B: 'D', C: 'S', D: 'C' },
+  15: { A: 'C', B: 'S', C: 'I', D: 'D' },
+  16: { A: 'D', B: 'I', C: 'S', D: 'C' },
+};
+
 export function migrateLegacyTaskStatus(
   rawStatus: string | undefined,
   completedFallback = false
@@ -81,6 +138,76 @@ export function migrateLegacyTaskStatus(
     return LEGACY_STATUS_MAP[rawStatus as LegacyTaskStatus];
   }
   return completedFallback ? 'missao_cumprida' : 'missao';
+}
+
+export function migrateRadarScores(rawRadar: Record<string, number> | undefined): Record<string, number> {
+  const result: Record<string, number> = {
+    r1: 3,
+    r2: 3,
+    r3: 3,
+    r4: 3,
+    r5: 3,
+    r6: 3,
+    r7: 3,
+    r8: 3,
+  };
+  if (!rawRadar) return result;
+
+  for (const [key, val] of Object.entries(rawRadar)) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 1 || num > 5) continue;
+    if (/^r[1-8]$/.test(key)) {
+      result[key] = num;
+    } else if (key in LEGACY_RADAR_KEY_MAP) {
+      result[LEGACY_RADAR_KEY_MAP[key]] = num;
+    }
+  }
+  return result;
+}
+
+export function migrateCheckpointEntry(rawEntry: CheckpointEntry | undefined): CheckpointEntry {
+  const scores: Record<string, number | null> = {
+    c1: null,
+    c2: null,
+    c3: null,
+    c4: null,
+    c5: null,
+  };
+  if (rawEntry?.scores) {
+    for (const [key, val] of Object.entries(rawEntry.scores)) {
+      const normalizedVal = typeof val === 'number' && val >= 1 && val <= 4 ? val : null;
+      if (/^c[1-5]$/.test(key)) {
+        scores[key] = normalizedVal;
+      } else if (key in LEGACY_CHECKPOINT_KEY_MAP) {
+        scores[LEGACY_CHECKPOINT_KEY_MAP[key]] = normalizedVal;
+      }
+    }
+  }
+  return {
+    scores,
+    notes: rawEntry?.notes ?? '',
+    updatedAt: rawEntry?.updatedAt ?? null,
+  };
+}
+
+function normalizeRawAnswersToDisc(
+  rawAnswers: Record<number, { mais: string; menos: string }>
+): Record<number, { mais: OptionLetter; menos: OptionLetter }> {
+  const validTraits = new Set(['D', 'I', 'S', 'C']);
+  const out: Record<number, { mais: OptionLetter; menos: OptionLetter }> = {};
+  for (let id = 1; id <= 16; id += 1) {
+    const entry = rawAnswers[id] ?? rawAnswers[String(id) as unknown as number];
+    if (!entry) continue;
+    const mapOption = (letter: string): OptionLetter => {
+      if (validTraits.has(letter)) return letter as OptionLetter;
+      return LEGACY_ABCD_MAP[id]?.[letter] ?? 'D';
+    };
+    out[id] = {
+      mais: mapOption(entry.mais),
+      menos: mapOption(entry.menos),
+    };
+  }
+  return out;
 }
 
 export interface RepositoryAdapterInfo {
@@ -101,7 +228,6 @@ export interface TocaDataRepository {
   saveTask(state: PersistedAppState, task: WeeklyTask): PersistedAppState;
   deleteTask(state: PersistedAppState, taskId: string): PersistedAppState;
 
-  // Camada de ingestão anônima e fila de triagem da Liderança
   submitPublicAssessment(
     input: RawDiscSubmissionInput
   ): Promise<{ record: PublicDiscSubmissionRecord; receipt: IngestionReceipt }>;
@@ -126,9 +252,18 @@ export interface TocaDataRepository {
     queue: PublicDiscSubmissionRecord[];
     createdMembers: TeamMember[];
   };
+  importPortableCode(
+    state: PersistedAppState,
+    code: string,
+    mode?: 'isolate' | 'upsert'
+  ): {
+    state: PersistedAppState;
+    queue: PublicDiscSubmissionRecord[];
+    member: TeamMember;
+    isUpdate: boolean;
+  };
   discardSubmission(submissionId: string): PublicDiscSubmissionRecord[];
 
-  // Proteção leve opcional (PIN) para o Painel da Liderança quando publicado
   getLeadershipAccessConfig(): LeadershipAccessConfig;
   setLeadershipPin(pin: string): LeadershipAccessConfig;
   clearLeadershipPin(): LeadershipAccessConfig;
@@ -139,10 +274,6 @@ export interface TocaDataRepository {
   exportSnapshotJson(state: PersistedAppState): string;
 }
 
-/**
- * Hash determinístico leve (FNV-1a com sal fixo) para PIN local do MVP.
- * Em produção com Supabase/Firebase, substituir por Auth oficial (e-mail/senha ou Discord OAuth).
- */
 export function hashLeadershipPin(pin: string): string {
   const input = `toca_rpg_guarda_alta::${pin.trim()}`;
   let hash = 2166136261;
@@ -203,10 +334,36 @@ function normalizeTask(
 
 function normalizeMember(raw: TeamMember): TeamMember {
   const nowIso = new Date().toISOString();
+  const cycles: CheckpointCycle[] = [30, 60, 90];
+  const checkpoints = {} as Record<CheckpointCycle, CheckpointEntry>;
+  for (const cycle of cycles) {
+    checkpoints[cycle] = migrateCheckpointEntry(raw.checkpoints?.[cycle]);
+  }
+
+  const rawVert = raw.tAllocation?.verticalSpecialty as string | undefined;
+  const migratedVertical: FocusId | '' =
+    rawVert && rawVert in LEGACY_FOCUS_MAP ? LEGACY_FOCUS_MAP[rawVert] : '';
+
+  const migratedHorizontal: FocusId[] = Array.from(
+    new Set(
+      (raw.tAllocation?.horizontalSupport ?? [])
+        .map((item) => LEGACY_FOCUS_MAP[item as string])
+        .filter((f): f is FocusId => Boolean(f) && f !== migratedVertical)
+    )
+  );
+
   return {
     ...raw,
     discord_id: raw.discord_id ?? null,
     ticket_id: raw.ticket_id ?? null,
+    radar: migrateRadarScores(raw.radar),
+    checkpoints,
+    tAllocation: {
+      verticalSpecialty: migratedVertical,
+      horizontalSupport: migratedHorizontal,
+      useManualOverride: Boolean(raw.tAllocation?.useManualOverride),
+      notes: raw.tAllocation?.notes ?? '',
+    },
     submissionSource: raw.submissionSource ?? 'seed',
     batchLabel: raw.batchLabel ?? '',
     createdAt: raw.createdAt ?? (raw.entryDate ? `${raw.entryDate}T12:00:00.000Z` : nowIso),
@@ -230,11 +387,6 @@ export function migratePersistedState(
   };
 }
 
-/**
- * Função pura de apuração exclusiva da Liderança (ou futura Supabase Edge Function / RPC):
- * converte uma submissão bruta da fila (`rawAnswers` A–D + `radar`) em ficha isolada calculando
- * o DISC com o gabarito restrito (`DISC_SCENARIOS`).
- */
 export function processRawSubmissionRecord(
   members: TeamMember[],
   submission: PublicDiscSubmissionRecord,
@@ -246,13 +398,16 @@ export function processRawSubmissionRecord(
   isUpdate: boolean;
   processedSubmission: PublicDiscSubmissionRecord;
 } {
-  const disc = calculateDiscResult(submission.rawAnswers, DISC_SCENARIOS);
+  const normalizedAnswers = normalizeRawAnswersToDisc(submission.rawAnswers);
+  const migratedRadar = migrateRadarScores(submission.radar);
+  const disc = calculateDiscResult(normalizedAnswers, DISC_SCENARIOS);
+
   const upserted = upsertMemberFromAssessment(members, {
     candidateInput: submission.candidateInput,
     ageBracket: submission.ageBracket,
     assessmentDate: submission.assessmentDate,
     disc,
-    radar: submission.radar,
+    radar: migratedRadar,
     mode,
     submissionSource:
       submission.source === 'public_link' ? 'link_compartilhado' : 'lideranca',
@@ -298,12 +453,12 @@ export class LocalStorageTocaRepository implements TocaDataRepository {
       provider: hasSupabase ? 'supabase' : 'localStorage',
       label: hasSupabase
         ? 'Supabase (INSERT anônimo + Triagem)'
-        : 'LocalStorage v2 · Fila de Triagem (pronto p/ Supabase)',
+        : 'LocalStorage v4 · Motor em "T" (pronto p/ Supabase)',
       ingestionLabel: hasSupabase
         ? env?.VITE_SUPABASE_INGESTION_MODE === 'supabase_edge_rpc'
           ? 'Edge Function / RPC'
           : 'Supabase INSERT anônimo'
-        : 'Fila local write-only (espelho Supabase)',
+        : 'LocalStorage + Comprovante Portátil (espelho Supabase)',
       schemaVersion: CURRENT_SCHEMA_VERSION,
       readyForCloudMigration: true,
     };
@@ -489,7 +644,6 @@ export class LocalStorageTocaRepository implements TocaDataRepository {
     createdMembers: TeamMember[];
   } {
     const queue = this.listSubmissions();
-    // Processa em ordem cronológica (mais antiga primeiro) para manter ordem de chegada coerente
     const pendingChronological = [...queue]
       .filter((item) => item.status === 'pending_triage')
       .reverse();
@@ -524,6 +678,40 @@ export class LocalStorageTocaRepository implements TocaDataRepository {
       state: nextState,
       queue: nextQueue,
       createdMembers,
+    };
+  }
+
+  importPortableCode(
+    state: PersistedAppState,
+    code: string,
+    mode: 'isolate' | 'upsert' = 'isolate'
+  ): {
+    state: PersistedAppState;
+    queue: PublicDiscSubmissionRecord[];
+    member: TeamMember;
+    isUpdate: boolean;
+  } {
+    const decoded = decodePortableSubmissionCode(code);
+    const result = processRawSubmissionRecord(state.members, decoded, mode);
+    const nextState: PersistedAppState = {
+      ...state,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      members: result.members,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextQueue = [
+      result.processedSubmission,
+      ...this.listSubmissions().filter((item) => item.id !== decoded.id),
+    ];
+
+    this.saveState(nextState);
+    this.saveSubmissionsQueue(nextQueue);
+
+    return {
+      state: nextState,
+      queue: nextQueue,
+      member: result.member,
+      isUpdate: result.isUpdate,
     };
   }
 

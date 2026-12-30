@@ -2,7 +2,7 @@ import type {
   CheckpointCriterion,
   CheckpointCycle,
   DiscScenario,
-  TArea,
+  FocusId,
   TaskCategory,
   TaskPriority,
   TaskReaction,
@@ -11,81 +11,109 @@ import type {
   Weekday,
 } from '../types/toca.ts';
 import {
-  DISC_SCORING_KEY,
   DISC_TRAITS,
   DISC_TRAIT_META,
   buildScoredDiscScenarios,
 } from './discScoringKey.ts';
-import { PUBLIC_DISC_SCENARIOS, PUBLIC_RADAR_ITEMS, RADAR_SCALE_LABELS } from './publicDiscForm.ts';
+import {
+  PUBLIC_DISC_SCENARIOS,
+  PUBLIC_RADAR_ITEMS,
+  RADAR_SCALE_LABELS,
+} from './publicDiscForm.ts';
 
 export {
-  DISC_SCORING_KEY,
   DISC_TRAITS,
   DISC_TRAIT_META,
   PUBLIC_DISC_SCENARIOS,
   RADAR_SCALE_LABELS,
 };
 
-/**
- * Cenários completos com gabarito (exclusivo da área da Liderança e testes unitários).
- * A rota pública do candidato (?modo=candidato) importa apenas src/data/publicDiscForm.ts.
- */
 export const DISC_SCENARIOS: DiscScenario[] = buildScoredDiscScenarios();
 
 export const RADAR_ITEMS = PUBLIC_RADAR_ITEMS;
 
 export const CHECKPOINT_CYCLES: CheckpointCycle[] = [30, 60, 90];
 
+/**
+ * 5 Critérios Oficiais da Ficha de Avaliação Mensal (docs/guia + Spec Motor em "T").
+ */
 export const CHECKPOINT_CRITERIA: CheckpointCriterion[] = [
   {
-    id: 'compliance',
-    label: 'Compliance & Segurança',
-    description:
-      'Critério-chave: sigilo, rigor etário (14–17 / 18+ / ala <13) e aderência aos protocolos. Obrigatório nota 4.',
+    id: 'c1',
+    code: 'C1',
+    label: 'Constância e Confiabilidade',
+    description: 'Cumpriu o combinado semanal, avisou imprevistos e manteve cadência confiável?',
+  },
+  {
+    id: 'c2',
+    code: 'C2',
+    label: 'Proatividade e Presença',
+    description: 'Presença na comunidade, calls, redes, conversão diária e ciência nos avisos.',
+  },
+  {
+    id: 'c3',
+    code: 'C3',
+    label: 'Alinhamento e Zero Ego',
+    description: 'Respeitou o fluxo oficial sem processos paralelos e aceitou feedbacks com maturidade?',
+  },
+  {
+    id: 'c4',
+    code: 'C4',
+    label: 'Domínio Técnico do Nível',
+    description: 'Execução técnica em portaria, estrutura de mesas, atendimento a artesãos e banners.',
+  },
+  {
+    id: 'c5',
+    code: 'C5',
+    label: 'Segurança e Compliance',
+    description: 'Trava Crítica: sigilo, rigor etário (14–17 / 18+ / ala <13) — peso máximo Níveis 2–4 (obrigatório nota 4).',
     isCompliance: true,
   },
-  {
-    id: 'presenca',
-    label: 'Presença & Constância',
-    description:
-      'Cumpriu o combinado semanal, marcou ciência nos avisos e comunicou imprevistos com antecedência.',
-  },
-  {
-    id: 'qualidade',
-    label: 'Qualidade de Execução',
-    description:
-      'Entregas consistentes em portaria, organização de mesas, atendimento a artesãos ou banners.',
-  },
-  {
-    id: 'comunicacao',
-    label: 'Comunicação & Colaboração',
-    description:
-      'Alinhamento com a Guarda Alta, postura sem ego, receptividade a feedbacks e clareza no chat.',
-  },
-  {
-    id: 'cultura',
-    label: 'Cultura da Toca & Iniciativa',
-    description:
-      'Proatividade nas calls, acolhimento genuíno à comunidade e zelo pelo clima da taverna.',
-  },
 ];
 
-export const T_AREAS: TArea[] = [
-  'Comunidade & Eventos',
-  'Portaria & Compliance',
-  'Mestres',
-  'Artesãos & Estúdio Toca',
-];
+/**
+ * Os 3 Pilares Oficiais da Guarda Alta (Guia Parte 2 + Spec Motor em "T").
+ */
+export const FOCUS_IDS: FocusId[] = ['FOCO_A', 'FOCO_B', 'FOCO_C'];
 
-export const T_AREA_DESCRIPTIONS: Record<TArea, string> = {
-  'Comunidade & Eventos':
-    'Puxa #acampamento, calls, sorteios de domingo, conversão e acolhimento de Batedores.',
-  'Portaria & Compliance':
-    'Lidera fila de tickets, auditoria de logs, proteção da ala <13 e orientação de novos guardas.',
-  Mestres:
-    'Apoia narradores, cria categorias/cargos de novas mesas no padrão e acompanha campanhas.',
-  'Artesãos & Estúdio Toca':
-    'Tria artesãos afiliados, produz banners no Estúdio Toca e mantém a identidade visual.',
+export const FOCUS_META: Record<
+  FocusId,
+  {
+    id: FocusId;
+    title: string;
+    shortTitle: string;
+    description: string;
+    theoreticalFormula: string;
+    practicalFormula: string;
+  }
+> = {
+  FOCO_A: {
+    id: 'FOCO_A',
+    title: 'Foco A — Comunidade, Calls & Eventos',
+    shortTitle: 'Comunidade & Eventos',
+    description:
+      'Puxa Acampamento, calls, coleta de sugestões pro sorteio de domingo, conversão e acolhimento de Batedores.',
+    theoreticalFormula: '50% média(I, S) + 50% média(R1, R2, R7)',
+    practicalFormula: '60% C2 + 25% C1 + 15% C3',
+  },
+  FOCO_B: {
+    id: 'FOCO_B',
+    title: 'Foco B — Portaria, Compliance & Ala <13',
+    shortTitle: 'Portaria & Compliance',
+    description:
+      'Lidera fila de tickets, auditoria de logs de validação, proteção da Clareira (<13) e orientação de Atalaias/Sentinelas.',
+    theoreticalFormula: '50% média(C, S) + 50% média(R3, R8)',
+    practicalFormula: '60% C5 + 25% C1 + 15% C4',
+  },
+  FOCO_C: {
+    id: 'FOCO_C',
+    title: 'Foco C — Mestres, Mesas, Artesãos & Estúdio',
+    shortTitle: 'Mestres & Estúdio Toca',
+    description:
+      'Cria categorias/cargos de novas mesas, tria artesãos afiliados, produz banners no Estúdio Toca e destrava o Kanban da Guarda.',
+    theoreticalFormula: '50% média(D, C) + 50% média(R4, R5, R6)',
+    practicalFormula: '60% C4 + 25% C3 + 15% C1',
+  },
 };
 
 export const TASK_CATEGORIES: TaskCategory[] = [

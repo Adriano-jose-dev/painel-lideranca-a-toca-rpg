@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Compass,
+  Copy,
   Flame,
   RotateCcw,
   Send,
@@ -36,12 +38,8 @@ interface CandidatePublicPageProps {
 /**
  * PÁGINA PÚBLICA DO CANDIDATO (?modo=candidato&lote=...&discord_id=...&ticket_id=...).
  *
- * Diretrizes de segurança e sigilo (Mestra Sawa):
- * 1. Não exige login/autenticação.
- * 2. Não possui nenhum botão, link ou atalho para retornar ao Painel da Liderança.
- * 3. Não importa gabarito DISC (D/I/S/C), lógica de apuração nem outras fichas da equipe.
- * 4. Envia apenas respostas brutas (A–D + notas 1–5 do Radar) + discord_id/ticket_id opcionais
- *    para a camada write-only de ingestão (pronta para Supabase INSERT anônimo ou Edge Function / RPC).
+ * - Idêntica à Parte 3.1 e 3.2 do documento oficial (opções D, I, S, C e Radar R1..R8),
+ *   SEM expor o Gabarito Rápido (Seção 3.3), sem login e sem atalho ao painel administrativo.
  */
 export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
   batchLabel,
@@ -62,6 +60,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
   const [missingRadarIds, setMissingRadarIds] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [sessionSubmissionsCount, setSessionSubmissionsCount] = useState(0);
   const [submittedConfirmation, setSubmittedConfirmation] = useState<{
     candidateLabel: string;
@@ -127,8 +126,29 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
     setMissingScenarios([]);
     setMissingRadarIds([]);
     setSubmitError(null);
+    setCopiedCode(false);
     setSubmittedConfirmation(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCopyPortableCode = async (code: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = code;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        document.body.removeChild(area);
+      }
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2800);
+    } catch {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2800);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -198,7 +218,6 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
 
   return (
     <div className="min-h-screen bg-nanquim text-pergaminho flex flex-col">
-      {/* Cabeçalho limpo sem nenhum atalho de retorno ao painel administrativo */}
       <header className="sticky top-0 z-30 bg-[#1C130D]/95 backdrop-blur border-b border-fogueira/25 px-4 py-3">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -212,7 +231,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 A Toca RPG
               </p>
               <p className="font-heading text-xs font-bold uppercase tracking-wider text-pergaminho/85 truncate mt-0.5">
-                Formulário Oficial de Entrada · Guarda Alta
+                Mapeamento Comportamental (DISC + Radar da Toca)
               </p>
             </div>
           </div>
@@ -228,7 +247,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
       <main className="flex-1 px-4 py-6 md:px-8 md:py-8">
         <div className="max-w-5xl mx-auto">
           {submittedConfirmation ? (
-            <section className="toca-card rounded-2xl p-8 max-w-2xl mx-auto text-center space-y-5 border-fogueira/50">
+            <section className="toca-card rounded-2xl p-6 md:p-8 max-w-2xl mx-auto text-center space-y-5 border-fogueira/50">
               <div className="w-16 h-16 mx-auto rounded-2xl bg-musgo/30 border border-musgo flex items-center justify-center">
                 <CheckCircle2 className="w-9 h-9 text-fogueira" />
               </div>
@@ -241,9 +260,9 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                   Obrigado, {submittedConfirmation.candidateLabel}!
                 </h1>
                 <p className="text-sm text-pergaminho/80 leading-relaxed max-w-lg mx-auto">
-                  Suas respostas brutas do questionário comportamental e do Radar de Aptidões foram
-                  encaminhadas com segurança para a fila de triagem da liderança d’A Toca RPG. A
-                  apuração acontece exclusivamente no ambiente da Liderança.
+                  Suas respostas do Questionário DISC e do Radar de Aptidões Práticas foram
+                  registradas. A apuração do gabarito acontece exclusivamente na área da liderança
+                  d’A Toca RPG.
                 </p>
               </div>
 
@@ -253,6 +272,49 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 {batchLabel && <span>· Lote: {batchLabel}</span>}
                 <span>· Envios nesta sessão: {sessionSubmissionsCount}</span>
               </div>
+
+              {/* Comprovante portátil para envio entre dispositivos no MVP sem banco em nuvem */}
+              {submittedConfirmation.receipt.processingMode === 'triage_queue' && (
+                <div className="rounded-xl bg-nanquim/80 border border-fogueira/35 p-4 text-left space-y-2.5">
+                  <p className="text-xs font-bold text-fogueira">
+                    Comprovante de envio (caso tenha preenchido em outro aparelho/navegador)
+                  </p>
+                  <p className="text-[11px] text-pergaminho/75 leading-relaxed">
+                    Se o painel da Liderança estiver aberto no <strong>mesmo navegador</strong>, sua
+                    ficha já entrou automaticamente. Se você preencheu em outro celular ou PC (nesta
+                    fase MVP sem banco em nuvem), copie o código abaixo e envie à liderança para
+                    importar na hora:
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label="Código portátil do comprovante de envio"
+                      value={submittedConfirmation.receipt.portableCode}
+                      className="flex-1 min-w-0 rounded-lg bg-taverna-profundo border border-terracota/40 px-2.5 py-1.5 text-[11px] font-mono text-pergaminho/85"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyPortableCode(submittedConfirmation.receipt.portableCode)
+                      }
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-fogueira text-nanquim hover:bg-fogueira/90"
+                    >
+                      {copiedCode ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copiado!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar código
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2 flex justify-center">
                 <button
@@ -267,21 +329,20 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
             </section>
           ) : (
             <form onSubmit={handleSubmit} noValidate className="space-y-6">
-              {/* Cabeçalho + progresso */}
               <div className="toca-card rounded-2xl p-5 md:p-6 space-y-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div>
                     <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-fogueira">
                       <Sparkles className="w-4 h-4" />
-                      Mapeamento de Entrada · Sem Login
+                      Parte 3 · Mapeamento Comportamental (Sem Login)
                     </div>
                     <h1 className="font-heading text-xl md:text-2xl font-extrabold text-pergaminho mt-1">
-                      Questionário Comportamental + Radar de Aptidões
+                      Questionário DISC Adaptado à Toca + Radar de Aptidões
                     </h1>
                     <p className="text-sm text-pergaminho/75 mt-1">
-                      Em cada um dos 16 cenários, escolha <strong>1 opção que MAIS (+)</strong> tem
-                      a ver com você e <strong>1 opção que MENOS (−)</strong> tem a ver. Não existe
-                      resposta certa ou errada.
+                      Em cada bloco, escolha a opção que <strong>MAIS</strong> tem a ver com você (
+                      <strong>+</strong>) e a opção que <strong>MENOS</strong> tem a ver com você (
+                      <strong>−</strong>). Não existe resposta certa ou errada!
                     </p>
                   </div>
 
@@ -305,8 +366,8 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs text-pergaminho/75 bg-nanquim/55 border border-terracota/30 rounded-xl px-3.5 py-2.5">
                   <ShieldCheck className="w-4 h-4 text-fogueira shrink-0" />
                   <span>
-                    Envio anônimo e sigiloso: suas respostas vão direto para a fila da liderança d’A
-                    Toca RPG sem exibir gabarito nem acessar fichas de outros integrantes.
+                    Envio sigiloso sem gabarito: suas respostas (D, I, S, C e notas 1 a 5 do Radar)
+                    são encaminhadas à liderança d’A Toca RPG sem exibir perfil nem outras fichas.
                   </span>
                 </div>
               </div>
@@ -404,15 +465,15 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 </div>
               </div>
 
-              {/* Parte 1: 16 Cenários (100% sem gabarito) */}
+              {/* Parte 3.1: 16 Cenários DISC (exatamente D, I, S, C) */}
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
                   <div>
                     <p className="text-xs uppercase tracking-[0.14em] text-fogueira font-semibold">
-                      Parte 1 de 2
+                      3.1 Questionário DISC Adaptado à Toca
                     </p>
                     <h2 className="font-heading text-lg font-bold text-pergaminho">
-                      16 Cenários Comportamentais na Toca
+                      16 Cenários Comportamentais (D · I · S · C)
                     </h2>
                   </div>
                   <span className="text-xs text-pergaminho/75 tabular-nums">
@@ -484,8 +545,8 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                                 }`}
                               >
                                 <div className="flex items-start gap-2.5 min-w-0">
-                                  <span className="shrink-0 w-6 h-6 rounded-md bg-taverna/80 border border-fogueira/30 text-fogueira font-bold text-xs flex items-center justify-center mt-0.5">
-                                    {option.letter}
+                                  <span className="shrink-0 px-2 h-6 rounded-md bg-taverna/80 border border-fogueira/35 text-fogueira font-bold text-xs flex items-center justify-center mt-0.5">
+                                    ({option.letter})
                                   </span>
                                   <span className="text-sm text-pergaminho/95 leading-relaxed">
                                     {option.text}
@@ -497,7 +558,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                                     type="button"
                                     disabled={isMenos}
                                     aria-pressed={isMais}
-                                    aria-label={`Cenário ${scenario.id}, opção ${option.letter}: Mais me representa`}
+                                    aria-label={`Cenário ${scenario.id}, opção (${option.letter}): Mais tem a ver`}
                                     onClick={() =>
                                       handleToggleOption(scenario.id, 'mais', option.letter)
                                     }
@@ -516,7 +577,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                                     type="button"
                                     disabled={isMais}
                                     aria-pressed={isMenos}
-                                    aria-label={`Cenário ${scenario.id}, opção ${option.letter}: Menos me representa`}
+                                    aria-label={`Cenário ${scenario.id}, opção (${option.letter}): Menos tem a ver`}
                                     onClick={() =>
                                       handleToggleOption(scenario.id, 'menos', option.letter)
                                     }
@@ -541,16 +602,16 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 </div>
               </div>
 
-              {/* Parte 2: Radar de Aptidões */}
+              {/* Parte 3.2: Radar de Aptidões Práticas na Toca (R1..R8) */}
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
                   <div>
                     <p className="text-xs uppercase tracking-[0.14em] text-fogueira font-semibold">
-                      Parte 2 de 2
+                      3.2 Radar de Aptidões Práticas na Toca
                     </p>
                     <h2 className="font-heading text-lg font-bold text-pergaminho flex items-center gap-2">
                       <Compass className="w-5 h-5 text-fogueira" />
-                      Radar de Aptidões Práticas (Nota de 1 a 5)
+                      Nota de 1 a 5 por Aptidão
                     </h2>
                     <p className="text-xs text-pergaminho/70 mt-0.5">
                       1 = Não tenho aptidão / não gosto · até · 5 = Tenho muita aptidão / adoro
@@ -640,7 +701,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                     Pronto para enviar suas respostas à liderança?
                   </p>
                   <p className="tabular-nums">
-                    Cenários: {completedScenariosCount}/16 · Aptidões do Radar:{' '}
+                    Cenários DISC: {completedScenariosCount}/16 · Aptidões do Radar:{' '}
                     {completedRadarCount}/{PUBLIC_RADAR_ITEMS.length}
                   </p>
                 </div>

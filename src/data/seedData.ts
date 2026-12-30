@@ -16,7 +16,7 @@ export function createSeedMembers(): TeamMember[] {
       discord_id: null,
       ticket_id: null,
       ageBracket: '18+',
-      currentRole: 'Guardiã de Mesas (Dia 60)',
+      currentRole: 'Sentinela · Pleno (Dia 60)',
       entryDate: '2026-10-15',
       assessmentDate: '2026-10-15',
       submissionSource: 'seed',
@@ -32,23 +32,23 @@ export function createSeedMembers(): TeamMember[] {
         secondary: 'D',
       },
       radar: {
-        acolhimento: 5,
-        mediacao: 4,
-        organizacao: 4,
-        narracao: 5,
-        eventos: 5,
-        comunicacao: 4,
-        visual: 3,
-        constancia: 4,
+        r1: 5, // Anfitrião de Chat e Calls
+        r2: 5, // Captação e Conversão
+        r3: 3, // Portaria e Dados
+        r4: 4, // Engenharia de Discord
+        r5: 5, // Atendimento a Mestres e Artesãos
+        r6: 3, // Design e Visual
+        r7: 5, // Escrita e Organização
+        r8: 4, // Mediação e Proteção
       },
       checkpoints: {
         30: {
           scores: {
-            compliance: 4,
-            presenca: 4,
-            qualidade: 4,
-            comunicacao: 4,
-            cultura: 4,
+            c1: 4,
+            c2: 4,
+            c3: 4,
+            c4: 4,
+            c5: 4,
           },
           notes:
             'Excelente constância no Acampamento e acolhimento de novatos. Zero desvios em segurança e grande iniciativa nas calls.',
@@ -56,11 +56,11 @@ export function createSeedMembers(): TeamMember[] {
         },
         60: {
           scores: {
-            compliance: 4,
-            presenca: 4,
-            qualidade: 4,
-            comunicacao: 4,
-            cultura: 4,
+            c1: 4,
+            c2: 4,
+            c3: 4,
+            c4: 4,
+            c5: 4,
           },
           notes:
             'Aprovada nos 2 tickets simulados sem nenhum erro de protocolo. Estruturou 3 novas mesas no padrão da Toca e apoiou narradores iniciantes.',
@@ -69,10 +69,11 @@ export function createSeedMembers(): TeamMember[] {
         90: createEmptyCheckpoint(),
       },
       tAllocation: {
-        verticalSpecialty: 'Mestres',
-        horizontalSupport: ['Comunidade & Eventos'],
+        verticalSpecialty: '',
+        horizontalSupport: [],
+        useManualOverride: false,
         notes:
-          'Destaque natural na condução de narradores e estruturação de campanhas, mantendo cobertura constante nos eventos de domingo.',
+          'Destaque natural em comunidade e apoio a narradores; todas as frentes horizontais liberadas para cobertura.',
       },
     },
     {
@@ -82,7 +83,7 @@ export function createSeedMembers(): TeamMember[] {
       discord_id: null,
       ticket_id: null,
       ageBracket: '14-17',
-      currentRole: 'Aprendiz de Portaria (Dia 30)',
+      currentRole: 'Batedor · Trainee (Dia 30)',
       entryDate: '2026-11-25',
       assessmentDate: '2026-11-25',
       submissionSource: 'seed',
@@ -98,36 +99,37 @@ export function createSeedMembers(): TeamMember[] {
         secondary: 'S',
       },
       radar: {
-        acolhimento: 3,
-        mediacao: 4,
-        organizacao: 5,
-        narracao: 3,
-        eventos: 2,
-        comunicacao: 4,
-        visual: 4,
-        constancia: 5,
+        r1: 2, // Anfitrião de Chat e Calls
+        r2: 2, // Captação e Conversão
+        r3: 5, // Portaria e Dados
+        r4: 5, // Engenharia de Discord
+        r5: 3, // Atendimento a Mestres e Artesãos
+        r6: 4, // Design e Visual
+        r7: 4, // Escrita e Organização
+        r8: 5, // Mediação e Proteção
       },
       checkpoints: {
         30: {
           scores: {
-            compliance: 3,
-            presenca: 4,
-            qualidade: 4,
-            comunicacao: 3,
-            cultura: 3,
+            c1: 4, // Constância e Confiabilidade
+            c2: 3, // Proatividade e Presença
+            c3: 3, // Alinhamento e Zero Ego
+            c4: 4, // Domínio Técnico do Nível
+            c5: 3, // Segurança e Compliance (trava crítica < 4)
           },
           notes:
-            'Boa organização e leitura cuidadosa dos guias (média 3,40), porém esqueceu de anexar a mensagem padrão de encerramento em uma simulação — Compliance ficou em 3 e exige revisão assistida antes de avançar.',
+            'Boa organização e leitura cuidadosa dos guias (média 3,40), porém esqueceu de anexar a mensagem padrão de encerramento em uma simulação — Compliance (C5) ficou em 3 e faixa 14–17 mantém teto em Batedor.',
           updatedAt: '2026-12-25',
         },
         60: createEmptyCheckpoint(),
         90: createEmptyCheckpoint(),
       },
       tAllocation: {
-        verticalSpecialty: 'Portaria & Compliance',
-        horizontalSupport: ['Artesãos & Estúdio Toca'],
+        verticalSpecialty: '',
+        horizontalSupport: [],
+        useManualOverride: false,
         notes:
-          'Perfil muito analítico e cuidadoso com processos. Por estar na faixa 14–17 e com Compliance = 3 no Dia 30, permanece bloqueado para operação autônoma de Portaria.',
+          'No Dia 1 o DISC/Radar apontava Foco B (Portaria), mas a trava de Compliance (C5 < 4) e faixa 14–17 bloqueiam Foco B e redirecionam a recomendação dinâmica para Foco C.',
       },
     },
   ];
@@ -364,7 +366,7 @@ export function createSeedTasks(referenceIsoDate: string = getTodayIsoDate()): W
 
 export function createSeedState(referenceIsoDate: string = getTodayIsoDate()): PersistedAppState {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     members: createSeedMembers(),
     tasks: createSeedTasks(referenceIsoDate),
     updatedAt: new Date().toISOString(),

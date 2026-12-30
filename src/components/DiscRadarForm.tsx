@@ -657,8 +657,9 @@ export const DiscRadarForm: React.FC<DiscRadarFormProps> = ({
         <div className="flex flex-wrap items-center gap-2 text-xs text-pergaminho/75 bg-nanquim/55 border border-terracota/30 rounded-xl px-3.5 py-2.5">
           <ShieldCheck className="w-4 h-4 text-fogueira shrink-0" />
           <span>
-            As alternativas usam apenas letras A–D vindas de <code>publicDiscForm.ts</code> (sem
-            gabarito). O envio passa pela camada de ingestão antes de qualquer apuração.
+            Formulário idêntico à Parte 3.1 e 3.2 do documento oficial (alternativas{' '}
+            <strong>(D), (I), (S), (C)</strong> e 8 aptidões do Radar), sem expor o Gabarito da
+            Seção 3.3 no link público.
           </span>
         </div>
       </div>
@@ -830,8 +831,8 @@ export const DiscRadarForm: React.FC<DiscRadarFormProps> = ({
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <span className="shrink-0 w-6 h-6 rounded-md bg-taverna/80 border border-fogueira/30 text-fogueira font-bold text-xs flex items-center justify-center mt-0.5">
-                            {option.letter}
+                          <span className="shrink-0 px-2 h-6 rounded-md bg-taverna/80 border border-fogueira/35 text-fogueira font-bold text-xs flex items-center justify-center mt-0.5">
+                            ({option.letter})
                           </span>
                           <span className="text-sm text-pergaminho/95 leading-relaxed">
                             {option.text}

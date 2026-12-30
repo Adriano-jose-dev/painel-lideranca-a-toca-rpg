@@ -1,6 +1,10 @@
 export type DiscTrait = 'D' | 'I' | 'S' | 'C';
 
-export type OptionLetter = 'A' | 'B' | 'C' | 'D';
+/**
+ * Opções oficiais do Questionário DISC Adaptado à Toca (Parte 3.1 do Guia):
+ * exibidas exatamente como (D), (I), (S), (C), sem expor o Gabarito da Seção 3.3.
+ */
+export type OptionLetter = DiscTrait;
 
 export type AgeBracket = '14-17' | '18+';
 
@@ -15,13 +19,22 @@ export type Weekday =
   | 'Sábado'
   | 'Domingo';
 
+/**
+ * Os 3 Focos Principais oficiais da Guarda Alta (Guia Parte 2 + Spec Motor em "T").
+ */
+export type FocusId = 'FOCO_A' | 'FOCO_B' | 'FOCO_C';
+
 export type TArea =
+  | 'Foco A — Comunidade, Calls & Eventos'
+  | 'Foco B — Portaria, Compliance & Ala <13'
+  | 'Foco C — Mestres, Mesas, Artesãos & Estúdio';
+
+export type TaskCategory =
   | 'Comunidade & Eventos'
   | 'Portaria & Compliance'
   | 'Mestres'
-  | 'Artesãos & Estúdio Toca';
-
-export type TaskCategory = TArea | 'Gestão Geral';
+  | 'Artesãos & Estúdio Toca'
+  | 'Gestão Geral';
 
 export type AppModule = 'disc' | 'team' | 'checklist';
 
@@ -80,7 +93,8 @@ export type IngestionProcessingMode = 'triage_queue' | 'supabase_edge_rpc';
 
 /**
  * Payload bruto enviado pelo candidato (rota pública sem login).
- * Inclui campos opcionais `discord_id` e `ticket_id` para integração futura com bot de tickets do Discord.
+ * Contém apenas marcações (D/I/S/C em + e -) + Radar R1..R8 (1..5),
+ * sem expor o gabarito interpretativo (Seção 3.3).
  */
 export interface RawDiscSubmissionInput {
   candidateInput: string;
@@ -109,6 +123,7 @@ export interface IngestionReceipt {
   status: SubmissionProcessingStatus;
   processingMode: IngestionProcessingMode;
   destination: string;
+  portableCode: string;
 }
 
 export interface LeadershipAccessConfig {
@@ -132,14 +147,16 @@ export interface DiscResult {
 }
 
 export interface RadarItem {
-  id: string;
+  id: 'r1' | 'r2' | 'r3' | 'r4' | 'r5' | 'r6' | 'r7' | 'r8';
+  code: string;
   label: string;
   shortLabel: string;
   description: string;
 }
 
 export interface CheckpointCriterion {
-  id: string;
+  id: 'c1' | 'c2' | 'c3' | 'c4' | 'c5';
+  code: string;
   label: string;
   description: string;
   isCompliance?: boolean;
@@ -160,6 +177,7 @@ export interface CheckpointEvaluation {
   hasScoreOne: boolean;
   approved: boolean;
   status: 'pendente' | 'aprovado' | 'atencao';
+  decisionTier: 'pendente' | 'apto' | 'meta_smart_30d' | 'encerrar';
   checks: {
     allFilled: boolean;
     averageOk: boolean;
@@ -170,9 +188,45 @@ export interface CheckpointEvaluation {
 }
 
 export interface TAllocation {
-  verticalSpecialty: TArea | '';
-  horizontalSupport: TArea[];
+  verticalSpecialty: FocusId | '';
+  horizontalSupport: FocusId[];
+  useManualOverride?: boolean;
   notes: string;
+}
+
+/* ============================================================================
+ * SPEC TÉCNICA: Motor Dinâmico de Cruzamento DISC × Checkpoints (Perfil em "T")
+ * ============================================================================ */
+
+export type DynamicStage = 'DIA_1' | 'CP30' | 'CP60' | 'CP90';
+
+export type PillarAlignmentStatus =
+  | 'HIPOTESE_INICIAL'
+  | 'CONVERGENTE'
+  | 'DESCOBERTA_PRATICA'
+  | 'DISTANCIAMENTO_NEGATIVO'
+  | 'BAIXA_AFINIDADE';
+
+export type HorizontalCoverageStatus =
+  | 'LIBERADO'
+  | 'EM_DESENVOLVIMENTO'
+  | 'RESTRITO'
+  | 'BLOQUEADO';
+
+export interface PillarCrossResult {
+  focusId: FocusId;
+  title: string;
+  shortTitle: string;
+  description: string;
+  score_teorico: number;
+  score_pratico: number | null;
+  score_final: number;
+  delta: number | null;
+  alinhamento: PillarAlignmentStatus;
+  status_horizontal: HorizontalCoverageStatus;
+  motivo_bloqueio: string | null;
+  blockedForVertical: boolean;
+  reasons: string[];
 }
 
 export type CrossDivergenceSeverity = 'bloqueio' | 'alerta';
@@ -182,34 +236,26 @@ export interface CrossDivergence {
   severity: CrossDivergenceSeverity;
   title: string;
   detail: string;
-  affectedAreas: TArea[];
-}
-
-export type AreaFitStatus = 'recomendado' | 'apto' | 'alerta' | 'bloqueado';
-
-export interface AreaCrossAssessment {
-  area: TArea;
-  status: AreaFitStatus;
-  blocked: boolean;
-  selfScore: number;
-  realScore: number | null;
-  combinedScore: number;
-  reasons: string[];
-  blockReasons: string[];
+  affectedFocusIds: FocusId[];
 }
 
 export interface CrossAnalysisReport {
+  estagio_atual: DynamicStage;
+  weights: { theoretical: number; practical: number };
+  hipotese_inicial_dia1: FocusId;
+  linha_vertical_recomendada: FocusId | null;
+  linha_vertical_label: string;
+  houve_mudanca_de_rota: boolean;
+  mensagem_mudanca: string | null;
+  pilares: Record<FocusId, PillarCrossResult>;
+  orderedPillars: PillarCrossResult[];
   hasCheckpoints: boolean;
   evaluatedCycles: CheckpointCycle[];
   overallAverage: number | null;
-  minComplianceScore: number | null;
-  minTrustScore: number | null;
+  latestCheckpointScores: Record<'c1' | 'c2' | 'c3' | 'c4' | 'c5', number | null>;
   scoreOneEvents: Array<{ cycle: CheckpointCycle; criterionLabel: string }>;
   complianceFailures: Array<{ cycle: CheckpointCycle; score: number }>;
   divergences: CrossDivergence[];
-  areaAssessments: AreaCrossAssessment[];
-  recommendedPrimary: TArea | null;
-  recommendedSupport: TArea[];
   summaryReason: string;
   currentSelectionConflict: string | null;
 }

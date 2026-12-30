@@ -3,14 +3,14 @@ import {
   CHECKPOINT_CYCLES,
   DISC_SCENARIOS,
   DISC_TRAITS,
+  FOCUS_IDS,
+  FOCUS_META,
   MONTH_NAMES_PT,
   RADAR_ITEMS,
-  T_AREAS,
   WEEKDAYS,
 } from '../data/discQuestions.ts';
 import type {
   AgeBracket,
-  AreaCrossAssessment,
   CalendarScale,
   CheckpointCycle,
   CheckpointEntry,
@@ -21,10 +21,14 @@ import type {
   DiscResult,
   DiscScenario,
   DiscTrait,
+  DynamicStage,
+  FocusId,
+  HorizontalCoverageStatus,
   MemberSortField,
+  PillarAlignmentStatus,
+  PillarCrossResult,
   RadarItem,
   SortDirection,
-  TArea,
   TaskObservation,
   TaskReaction,
   TaskStatus,
@@ -238,8 +242,8 @@ export function calculateDiscResult(
   }
 
   const ranked = [...DISC_TRAITS].sort((a, b) => {
-    if (saldo[b] !== saldo[a]) return saldo[b] - saldo[a];
     if (mais[b] !== mais[a]) return mais[b] - mais[a];
+    if (saldo[b] !== saldo[a]) return saldo[b] - saldo[a];
     return DISC_TRAITS.indexOf(a) - DISC_TRAITS.indexOf(b);
   });
 
@@ -295,7 +299,7 @@ export function evaluateCheckpoint(entry: CheckpointEntry): CheckpointEvaluation
       ? Number((numericScores.reduce((acc, n) => acc + n, 0) / filledCount).toFixed(2))
       : null;
 
-  const complianceRaw = entry.scores.compliance;
+  const complianceRaw = entry.scores.c5;
   const complianceScore =
     typeof complianceRaw === 'number' && complianceRaw >= 1 && complianceRaw <= 4
       ? complianceRaw
@@ -320,12 +324,19 @@ export function evaluateCheckpoint(entry: CheckpointEntry): CheckpointEvaluation
   }
   if (complianceScore !== null && complianceScore < 4) {
     issues.push(
-      `Compliance & Segurança está em ${complianceScore} (critério-chave exige nota 4).`
+      `Segurança e Compliance (C5) está em ${complianceScore} (trava crítica exige nota 4).`
     );
   }
 
   const status: CheckpointEvaluation['status'] =
     filledCount === 0 ? 'pendente' : approved ? 'aprovado' : 'atencao';
+
+  let decisionTier: CheckpointEvaluation['decisionTier'] = 'pendente';
+  if (filledCount > 0) {
+    if (approved) decisionTier = 'apto';
+    else if (average !== null && average < 2.5) decisionTier = 'encerrar';
+    else decisionTier = 'meta_smart_30d';
+  }
 
   return {
     filledCount,
@@ -336,6 +347,7 @@ export function evaluateCheckpoint(entry: CheckpointEntry): CheckpointEvaluation
     hasScoreOne,
     approved,
     status,
+    decisionTier,
     checks: {
       allFilled,
       averageOk,
@@ -346,48 +358,44 @@ export function evaluateCheckpoint(entry: CheckpointEntry): CheckpointEvaluation
   };
 }
 
-/**
- * BUG-01 — Motor de Cruzamento: Autopercepção (DISC + Radar) × Entrega Real (Checkpoints 30/60/90).
- * Bloqueia recomendações quando há divergências graves (Compliance < 4, nota baixa em confiança/constância,
- * nota 1 em critério relevante ou restrição etária 14–17 para Portaria & Compliance) e explicita o motivo.
- */
-const AREA_WEIGHTS: Record<
-  TArea,
-  {
-    idealTraits: DiscTrait[];
-    radarIds: string[];
-    checkpointCriteria: string[];
-  }
-> = {
-  'Comunidade & Eventos': {
-    idealTraits: ['I', 'S'],
-    radarIds: ['acolhimento', 'eventos', 'comunicacao'],
-    checkpointCriteria: ['cultura', 'comunicacao', 'presenca'],
-  },
-  'Portaria & Compliance': {
-    idealTraits: ['C', 'S'],
-    radarIds: ['constancia', 'organizacao', 'mediacao'],
-    checkpointCriteria: ['compliance', 'presenca', 'qualidade'],
-  },
-  Mestres: {
-    idealTraits: ['D', 'I', 'C'],
-    radarIds: ['narracao', 'comunicacao', 'organizacao'],
-    checkpointCriteria: ['qualidade', 'comunicacao', 'cultura'],
-  },
-  'Artesãos & Estúdio Toca': {
-    idealTraits: ['C', 'D'],
-    radarIds: ['visual', 'organizacao', 'comunicacao'],
-    checkpointCriteria: ['qualidade', 'presenca', 'comunicacao'],
-  },
+/* ============================================================================
+ * SPEC TÉCNICA (IA → IA): Motor Dinâmico de Cruzamento DISC × Checkpoints (Perfil em "T")
+ * ============================================================================ */
+
+const CHECKPOINT_RECENCY_WEIGHTS: Record<CheckpointCycle, number> = {
+  30: 0.2,
+  60: 0.3,
+  90: 0.5,
 };
+
+const STAGE_BLEND_WEIGHTS: Record<DynamicStage, { theoretical: number; practical: number }> = {
+  DIA_1: { theoretical: 1.0, practical: 0.0 },
+  CP30: { theoretical: 0.6, practical: 0.4 },
+  CP60: { theoretical: 0.35, practical: 0.65 },
+  CP90: { theoretical: 0.2, practical: 0.8 },
+};
+
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function normRadarTo100(score: number | undefined): number {
+  const safe = Math.max(0, Math.min(5, Number(score ?? 0)));
+  return (safe / 5) * 100;
+}
+
+function normCheckpointTo100(score: number): number {
+  const safe = Math.max(1, Math.min(4, score));
+  return (safe / 4) * 100;
+}
 
 export function analyzeMemberCrossReference(member: TeamMember): CrossAnalysisReport {
   const evaluatedCycles: CheckpointCycle[] = [];
   const cycleAverages: number[] = [];
-  const criterionTotals: Record<string, { sum: number; count: number; min: number }> = {};
-  const scoreOneEvents: Array<{ cycle: CheckpointCycle; criterionLabel: string; criterionId: string }> =
-    [];
+  const scoreOneEvents: Array<{ cycle: CheckpointCycle; criterionLabel: string }> = [];
   const complianceFailures: Array<{ cycle: CheckpointCycle; score: number }> = [];
+
+  const filledByCycle: Partial<Record<CheckpointCycle, Record<string, number>>> = {};
 
   for (const cycle of CHECKPOINT_CYCLES) {
     const entry = member.checkpoints[cycle];
@@ -399,32 +407,38 @@ export function analyzeMemberCrossReference(member: TeamMember): CrossAnalysisRe
       cycleAverages.push(evaluation.average);
     }
 
+    const cycleScores: Record<string, number> = {};
     for (const criterion of CHECKPOINT_CRITERIA) {
       const score = entry.scores[criterion.id];
       if (typeof score !== 'number' || score < 1 || score > 4) continue;
-
-      if (!criterionTotals[criterion.id]) {
-        criterionTotals[criterion.id] = { sum: 0, count: 0, min: score };
-      }
-      criterionTotals[criterion.id].sum += score;
-      criterionTotals[criterion.id].count += 1;
-      criterionTotals[criterion.id].min = Math.min(criterionTotals[criterion.id].min, score);
+      cycleScores[criterion.id] = score;
 
       if (score === 1) {
-        scoreOneEvents.push({
-          cycle,
-          criterionId: criterion.id,
-          criterionLabel: criterion.label,
-        });
+        scoreOneEvents.push({ cycle, criterionLabel: `${criterion.code} · ${criterion.label}` });
       }
-
-      if (criterion.id === 'compliance' && score < 4) {
+      if (criterion.id === 'c5' && score < 4) {
         complianceFailures.push({ cycle, score });
       }
     }
+    filledByCycle[cycle] = cycleScores;
   }
 
   const hasCheckpoints = evaluatedCycles.length > 0;
+  const latestCycle: CheckpointCycle | null = hasCheckpoints
+    ? evaluatedCycles[evaluatedCycles.length - 1]
+    : null;
+
+  const estagio_atual: DynamicStage =
+    latestCycle === 90
+      ? 'CP90'
+      : latestCycle === 60
+      ? 'CP60'
+      : latestCycle === 30
+      ? 'CP30'
+      : 'DIA_1';
+
+  const blend = STAGE_BLEND_WEIGHTS[estagio_atual];
+
   const overallAverage =
     cycleAverages.length > 0
       ? Number(
@@ -432,8 +446,97 @@ export function analyzeMemberCrossReference(member: TeamMember): CrossAnalysisRe
         )
       : null;
 
-  const minComplianceScore = criterionTotals.compliance ? criterionTotals.compliance.min : null;
-  const minTrustScore = criterionTotals.presenca ? criterionTotals.presenca.min : null;
+  // Notas brutas (1..4) do último checkpoint preenchido (usadas nas travas da Seção 5.1)
+  const latestRaw = latestCycle ? filledByCycle[latestCycle] ?? {} : {};
+  const latestCheckpointScores: Record<'c1' | 'c2' | 'c3' | 'c4' | 'c5', number | null> = {
+    c1: latestRaw.c1 ?? null,
+    c2: latestRaw.c2 ?? null,
+    c3: latestRaw.c3 ?? null,
+    c4: latestRaw.c4 ?? null,
+    c5: latestRaw.c5 ?? null,
+  };
+
+  // Média ponderada por critério (CP30=20%, CP60=30%, CP90=50% renormalizados) em escala 0..100
+  const weightedCriterion100: Record<'c1' | 'c2' | 'c3' | 'c4' | 'c5', number | null> = {
+    c1: null,
+    c2: null,
+    c3: null,
+    c4: null,
+    c5: null,
+  };
+
+  for (const cid of ['c1', 'c2', 'c3', 'c4', 'c5'] as const) {
+    let weightedSum = 0;
+    let totalWeight = 0;
+    for (const cycle of evaluatedCycles) {
+      const score = filledByCycle[cycle]?.[cid];
+      if (typeof score === 'number') {
+        const w = CHECKPOINT_RECENCY_WEIGHTS[cycle];
+        weightedSum += normCheckpointTo100(score) * w;
+        totalWeight += w;
+      }
+    }
+    weightedCriterion100[cid] = totalWeight > 0 ? weightedSum / totalWeight : null;
+  }
+
+  // DISC normalizado 0..100 (usa percent do saldo +/− já em 0..100)
+  const disc100: Record<DiscTrait, number> = {
+    D: member.disc.percent.D,
+    I: member.disc.percent.I,
+    S: member.disc.percent.S,
+    C: member.disc.percent.C,
+  };
+
+  // Radar R1..R8 normalizado 0..100
+  const r = {
+    r1: normRadarTo100(member.radar.r1),
+    r2: normRadarTo100(member.radar.r2),
+    r3: normRadarTo100(member.radar.r3),
+    r4: normRadarTo100(member.radar.r4),
+    r5: normRadarTo100(member.radar.r5),
+    r6: normRadarTo100(member.radar.r6),
+    r7: normRadarTo100(member.radar.r7),
+    r8: normRadarTo100(member.radar.r8),
+  };
+
+  // 2. Mapeamento dos 3 Pilares: Score Teórico (T) e Score Prático (P)
+  const theoreticalByFocus: Record<FocusId, number> = {
+    FOCO_A: 0.5 * ((disc100.I + disc100.S) / 2) + 0.5 * ((r.r1 + r.r2 + r.r7) / 3),
+    FOCO_B: 0.5 * ((disc100.C + disc100.S) / 2) + 0.5 * ((r.r3 + r.r8) / 2),
+    FOCO_C: 0.5 * ((disc100.D + disc100.C) / 2) + 0.5 * ((r.r4 + r.r5 + r.r6) / 3),
+  };
+
+  const computePractical = (
+    terms: Array<{ value: number | null; weight: number }>
+  ): number | null => {
+    let sum = 0;
+    let wSum = 0;
+    for (const term of terms) {
+      if (term.value !== null) {
+        sum += term.value * term.weight;
+        wSum += term.weight;
+      }
+    }
+    return wSum > 0 ? sum / wSum : null;
+  };
+
+  const practicalByFocus: Record<FocusId, number | null> = {
+    FOCO_A: computePractical([
+      { value: weightedCriterion100.c2, weight: 0.6 },
+      { value: weightedCriterion100.c1, weight: 0.25 },
+      { value: weightedCriterion100.c3, weight: 0.15 },
+    ]),
+    FOCO_B: computePractical([
+      { value: weightedCriterion100.c5, weight: 0.6 },
+      { value: weightedCriterion100.c1, weight: 0.25 },
+      { value: weightedCriterion100.c4, weight: 0.15 },
+    ]),
+    FOCO_C: computePractical([
+      { value: weightedCriterion100.c4, weight: 0.6 },
+      { value: weightedCriterion100.c3, weight: 0.25 },
+      { value: weightedCriterion100.c1, weight: 0.15 },
+    ]),
+  };
 
   const divergences: CrossDivergence[] = [];
 
@@ -441,282 +544,246 @@ export function analyzeMemberCrossReference(member: TeamMember): CrossAnalysisRe
     divergences.push({
       id: 'no-checkpoints',
       severity: 'alerta',
-      title: 'Sem checkpoints reais lançados (Dias 30, 60 ou 90)',
+      title: 'Estágio 0 (Dia 1) — Hipótese teórica aguardando Checkpoints',
       detail:
-        'A recomendação abaixo considera apenas a autopercepção do Dia 1 (DISC + Radar). Lance ao menos o Checkpoint do Dia 30 para validar "Vontade vs. Entrega Real".',
-      affectedAreas: [...T_AREAS],
+        'O diagrama em "T" reflete 100% o perfil teórico (DISC + Radar). Ao preencher CP30 (40% prática), CP60 (65%) e CP90 (80%), o desempenho real passa a recalcular automaticamente o foco recomendado.',
+      affectedFocusIds: [...FOCUS_IDS],
     });
   }
 
-  if (member.ageBracket === '14-17') {
-    divergences.push({
-      id: 'minor-portaria-block',
-      severity: 'bloqueio',
-      title: 'Restrição etária (14–17 anos) bloqueia Portaria & Compliance',
-      detail:
-        'Pelo protocolo d’A Toca RPG, integrantes na faixa 14–17 têm teto em Batedor · Trainee e não podem assumir foco principal operacional em Portaria & Compliance (dados sensíveis / CPF).',
-      affectedAreas: ['Portaria & Compliance'],
-    });
-  }
+  const pilares = {} as Record<FocusId, PillarCrossResult>;
 
-  if (complianceFailures.length > 0) {
-    const detailCycles = complianceFailures
-      .map((f) => `Dia ${f.cycle} (nota ${f.score})`)
-      .join(', ');
-    divergences.push({
-      id: 'compliance-failure-block',
-      severity: 'bloqueio',
-      title: 'Falha em Compliance & Segurança impede recomendar Portaria & Compliance',
-      detail: `Compliance ficou abaixo de 4 em: ${detailCycles}. O critério-chave exige nota 4 absoluta para atuar em Portaria & Compliance.`,
-      affectedAreas: ['Portaria & Compliance'],
-    });
-  }
+  for (const focusId of FOCUS_IDS) {
+    const meta = FOCUS_META[focusId];
+    const T = roundOneDecimal(theoreticalByFocus[focusId]);
+    const rawP = practicalByFocus[focusId];
+    const P = rawP !== null ? roundOneDecimal(rawP) : null;
 
-  if (minTrustScore !== null && minTrustScore <= 2) {
-    divergences.push({
-      id: 'low-trust-block',
-      severity: 'bloqueio',
-      title: 'Baixa confiabilidade/constância (Presença & Constância ≤ 2)',
-      detail: `Menor nota registrada em Presença & Constância foi ${minTrustScore}. Confiabilidade abaixo de 3 bloqueia recomendação para Portaria & Compliance.`,
-      affectedAreas: ['Portaria & Compliance'],
-    });
-  }
+    const score_final =
+      P !== null
+        ? roundOneDecimal(blend.theoretical * T + blend.practical * P)
+        : T;
 
-  if (scoreOneEvents.length > 0) {
-    const itemsList = scoreOneEvents
-      .map((ev) => `Dia ${ev.cycle}: ${ev.criterionLabel}`)
-      .join('; ');
-    divergences.push({
-      id: 'score-one-block',
-      severity: 'bloqueio',
-      title: 'Nota 1 registrada em checkpoint (divergência crítica)',
-      detail: `Nota 1 detectada em ${itemsList}. Impede recomendar Portaria & Compliance e bloqueia áreas dependentes do critério até correção em meta SMART.`,
-      affectedAreas: ['Portaria & Compliance'],
-    });
-  }
+    const delta = P !== null ? roundOneDecimal(P - T) : null;
 
-  if (overallAverage !== null && overallAverage < 2.5) {
-    divergences.push({
-      id: 'critical-low-average',
-      severity: 'bloqueio',
-      title: `Média real crítica (${formatDecimalPtBr(overallAverage)} < 2,50)`,
-      detail:
-        'A entrega real média nos checkpoints está abaixo de 2,50. A recomendação de foco principal em "T" fica suspensa para revisão/encerramento respeitoso ou plano de recuperação.',
-      affectedAreas: [...T_AREAS],
-    });
-  } else if (overallAverage !== null && overallAverage < 3.2) {
-    divergences.push({
-      id: 'development-average-alert',
-      severity: 'alerta',
-      title: `Média real em acompanhamento (${formatDecimalPtBr(overallAverage)} < 3,20)`,
-      detail:
-        'A média dos checkpoints está entre 2,50 e 3,19 — indica mais 30 dias no nível atual com 1 meta SMART antes de efetivar como Guardião.',
-      affectedAreas: [...T_AREAS],
-    });
-  }
+    // 4. Convergência vs. Distanciamento (Δ = P - T)
+    let alinhamento: PillarAlignmentStatus = 'HIPOTESE_INICIAL';
+    if (P !== null && delta !== null) {
+      if (delta < -15 || (T >= 70 && P < 65)) {
+        alinhamento = 'DISTANCIAMENTO_NEGATIVO';
+      } else if (delta > 15 && P >= 75) {
+        alinhamento = 'DESCOBERTA_PRATICA';
+      } else if (T >= 70 && P >= 75 && Math.abs(delta) <= 15) {
+        alinhamento = 'CONVERGENTE';
+      } else {
+        alinhamento = 'BAIXA_AFINIDADE';
+      }
+    }
 
-  const areaAssessments: AreaCrossAssessment[] = T_AREAS.map((area) => {
-    const config = AREA_WEIGHTS[area];
-    const radarAvg =
-      config.radarIds.reduce((sum, id) => sum + Number(member.radar[id] ?? 0), 0) /
-      config.radarIds.length;
-    const radarScore = Math.round((radarAvg / 5) * 100);
-    const discBest = Math.max(...config.idealTraits.map((t) => member.disc.percent[t]));
-    const predominantBonus = config.idealTraits.includes(member.disc.predominant) ? 10 : 0;
-    const selfScore = Math.min(100, Math.round(radarScore * 0.65 + discBest * 0.35 + predominantBonus));
-
-    const realCriteriaAverages = config.checkpointCriteria
-      .map((id) => criterionTotals[id])
-      .filter(Boolean)
-      .map((entry) => entry.sum / entry.count);
-
-    const realScore =
-      realCriteriaAverages.length > 0
-        ? Math.round(
-            (realCriteriaAverages.reduce((acc, v) => acc + v, 0) /
-              realCriteriaAverages.length /
-              4) *
-              100
-          )
-        : null;
-
+    // 5.1 Travas de Bloqueio (último checkpoint preenchido + idade)
+    let status_horizontal: HorizontalCoverageStatus = 'EM_DESENVOLVIMENTO';
+    let motivo_bloqueio: string | null = null;
+    let blockedForVertical = false;
     const reasons: string[] = [];
-    const blockReasons: string[] = [];
 
-    if (config.idealTraits.includes(member.disc.predominant)) {
-      reasons.push(
-        `DISC predominante ${member.disc.predominant} (${member.disc.percent[member.disc.predominant]}%) alinha com ${area}.`
-      );
-    } else if (config.idealTraits.includes(member.disc.secondary)) {
-      reasons.push(
-        `Traço secundário ${member.disc.secondary} oferece boa aderência a ${area}.`
-      );
-    }
+    if (focusId === 'FOCO_B') {
+      const minorFail = member.ageBracket === '14-17';
+      const complianceFail =
+        latestCheckpointScores.c5 !== null && latestCheckpointScores.c5 < 4;
+      const hasScoreOneInLatest = Object.values(latestCheckpointScores).some((v) => v === 1);
 
-    const strongRadarLabels = config.radarIds
-      .filter((id) => Number(member.radar[id] ?? 0) >= 4)
-      .map((id) => RADAR_ITEMS.find((r) => r.id === id)?.shortLabel ?? id);
-
-    if (strongRadarLabels.length > 0) {
-      reasons.push(`Radar elevado (≥ 4/5) em ${strongRadarLabels.join(', ')}.`);
-    }
-
-    // Regras rígidas de bloqueio para Portaria & Compliance
-    if (area === 'Portaria & Compliance') {
-      if (member.ageBracket === '14-17') {
-        blockReasons.push('Faixa etária 14–17 impede alocação operacional em Portaria & Compliance.');
+      if (minorFail || complianceFail || hasScoreOneInLatest) {
+        status_horizontal = 'BLOQUEADO';
+        blockedForVertical = true;
+        const details: string[] = [];
+        if (minorFail) details.push('idade 14–17 (exige 18+)');
+        if (complianceFail)
+          details.push(`Segurança e Compliance C5 = ${latestCheckpointScores.c5} (exige 4)`);
+        if (hasScoreOneInLatest) details.push('nota 1 registrada no último checkpoint');
+        motivo_bloqueio = `Bloqueio de segurança: exige Compliance nota 4 e idade 18+ (${details.join('; ')}).`;
       }
-      if (complianceFailures.length > 0) {
-        blockReasons.push(
-          `Compliance < 4 em ${complianceFailures
-            .map((f) => `Dia ${f.cycle} (${f.score})`)
-            .join(', ')}.`
+    } else if (focusId === 'FOCO_C') {
+      const c4Low = latestCheckpointScores.c4 !== null && latestCheckpointScores.c4 < 3;
+      const c3Low = latestCheckpointScores.c3 !== null && latestCheckpointScores.c3 < 3;
+      if (c4Low || c3Low) {
+        const details: string[] = [];
+        if (c4Low) details.push(`Domínio Técnico (C4 = ${latestCheckpointScores.c4})`);
+        if (c3Low) details.push(`Alinhamento e Zero Ego (C3 = ${latestCheckpointScores.c3})`);
+        status_horizontal = estagio_atual === 'CP30' ? 'RESTRITO' : 'BLOQUEADO';
+        blockedForVertical = status_horizontal === 'BLOQUEADO';
+        motivo_bloqueio = `${details.join(' e ')} abaixo de 3 no último checkpoint${
+          estagio_atual === 'CP30' ? ' (restrito no CP30).' : '.'
+        }`;
+      }
+    } else if (focusId === 'FOCO_A') {
+      const c2Low = latestCheckpointScores.c2 !== null && latestCheckpointScores.c2 < 3;
+      const c1Low = latestCheckpointScores.c1 !== null && latestCheckpointScores.c1 < 3;
+      if (c2Low || c1Low) {
+        const details: string[] = [];
+        if (c2Low) details.push(`Proatividade e Presença (C2 = ${latestCheckpointScores.c2})`);
+        if (c1Low) details.push(`Constância e Confiabilidade (C1 = ${latestCheckpointScores.c1})`);
+        status_horizontal = 'BLOQUEADO';
+        blockedForVertical = true;
+        motivo_bloqueio = `${details.join(' e ')} abaixo de 3 no último checkpoint.`;
+      }
+    }
+
+    // 5.2 Estados da Linha Horizontal quando não caiu em trava crítica
+    if (!motivo_bloqueio) {
+      if (P === null) {
+        status_horizontal = 'EM_DESENVOLVIMENTO';
+        reasons.push(`Hipótese teórica Dia 1: ${formatDecimalPtBr(T, 1)} pts.`);
+      } else if (P >= 75 && alinhamento !== 'DISTANCIAMENTO_NEGATIVO') {
+        status_horizontal = 'LIBERADO';
+        reasons.push(`Entrega prática sólida (${formatDecimalPtBr(P, 1)}%) libera cobertura horizontal.`);
+      } else if (P >= 60) {
+        status_horizontal = 'EM_DESENVOLVIMENTO';
+        reasons.push(
+          alinhamento === 'DISTANCIAMENTO_NEGATIVO'
+            ? `Prática em ${formatDecimalPtBr(P, 1)}% com distanciamento negativo frente ao Dia 1 (Δ = ${formatDecimalPtBr(delta!, 1)}): cobertura apenas com supervisão.`
+            : `Prática em ${formatDecimalPtBr(P, 1)}% (faixa 60–74%): cobertura apenas com supervisão.`
         );
-      }
-      if (minTrustScore !== null && minTrustScore <= 2) {
-        blockReasons.push(
-          `Presença & Constância baixa (mín. ${minTrustScore}/4) compromete confiabilidade na Portaria.`
-        );
-      }
-      if (scoreOneEvents.length > 0) {
-        blockReasons.push(
-          `Nota 1 em checkpoint (${scoreOneEvents
-            .map((ev) => `Dia ${ev.cycle} · ${ev.criterionLabel}`)
-            .join(', ')}) bloqueia recomendação para Portaria & Compliance.`
-        );
+      } else {
+        status_horizontal = 'BLOQUEADO';
+        blockedForVertical = true;
+        motivo_bloqueio = `Desempenho prático em ${formatDecimalPtBr(P, 1)}% (abaixo de 60%).`;
       }
     }
 
-    // Bloqueios por desempenho crítico nas demais áreas
-    if (overallAverage !== null && overallAverage < 2.5) {
-      blockReasons.push(
-        `Média geral real (${formatDecimalPtBr(overallAverage)}) abaixo do piso de 2,50.`
-      );
+    if (alinhamento === 'CONVERGENTE') {
+      reasons.push(`Convergente (T=${formatDecimalPtBr(T, 1)} · P=${formatDecimalPtBr(P!, 1)} · Δ=${delta! >= 0 ? '+' : ''}${formatDecimalPtBr(delta!, 1)}): perfil teórico confirmado na prática.`);
+    } else if (alinhamento === 'DESCOBERTA_PRATICA') {
+      reasons.push(`Descoberta Prática (Δ=+${formatDecimalPtBr(delta!, 1)}): desempenho real superou o previsto no DISC/Radar.`);
+    } else if (alinhamento === 'DISTANCIAMENTO_NEGATIVO') {
+      reasons.push(`Distanciamento Negativo (Δ=${formatDecimalPtBr(delta!, 1)}): projetou afinidade no Dia 1, mas patinou na prática.`);
     }
 
-    const areaScoreOnes = scoreOneEvents.filter((ev) =>
-      config.checkpointCriteria.includes(ev.criterionId)
-    );
-    if (area !== 'Portaria & Compliance' && areaScoreOnes.length > 0) {
-      blockReasons.push(
-        `Nota 1 em critério central da área (${areaScoreOnes
-          .map((ev) => `Dia ${ev.cycle} · ${ev.criterionLabel}`)
-          .join(', ')}).`
-      );
+    if (motivo_bloqueio) {
+      divergences.push({
+        id: `block-${focusId}`,
+        severity: 'bloqueio',
+        title: `${meta.title}: ${status_horizontal === 'RESTRITO' ? 'Restrito' : 'Bloqueado'}`,
+        detail: motivo_bloqueio,
+        affectedFocusIds: [focusId],
+      });
+    } else if (alinhamento === 'DISTANCIAMENTO_NEGATIVO') {
+      divergences.push({
+        id: `dist-${focusId}`,
+        severity: 'alerta',
+        title: `Distanciamento Negativo em ${meta.shortTitle} (Δ = ${formatDecimalPtBr(delta!, 1)})`,
+        detail: `No Dia 1 o teórico apontava ${formatDecimalPtBr(T, 1)}%, mas na prática ficou em ${formatDecimalPtBr(P!, 1)}%. Rebaixado para observação.`,
+        affectedFocusIds: [focusId],
+      });
     }
 
-    // Divergência "Vontade vs. Entrega Real"
-    if (selfScore >= 70 && realScore !== null && realScore < 65) {
-      const gapDetail = `Autopercepção alta (${selfScore}%) em ${area}, mas entrega real nos checkpoints ficou em ${realScore}%. Recomenda-se manter apenas como apoio secundário até evoluir na prática.`;
-      reasons.push(gapDetail);
-      if (blockReasons.length === 0) {
-        divergences.push({
-          id: `gap-${area}`,
-          severity: 'alerta',
-          title: `Divergência "Vontade vs. Entrega Real" em ${area}`,
-          detail: gapDetail,
-          affectedAreas: [area],
-        });
-      }
-    } else if (realScore !== null && realScore >= 75) {
-      reasons.push(`Entrega real consistente nos critérios da área (${realScore}%).`);
-    }
-
-    // Divergência específica quando autopercepção aponta Portaria mas há bloqueio
-    if (area === 'Portaria & Compliance' && selfScore >= 68 && blockReasons.length > 0) {
-      reasons.push(
-        `Apesar da forte autopercepção (${selfScore}%), a área está bloqueada pela entrega/regra real.`
-      );
-    }
-
-    const blocked = blockReasons.length > 0;
-    const combinedScore =
-      realScore !== null ? Math.round(selfScore * 0.4 + realScore * 0.6) : selfScore;
-
-    const status: AreaCrossAssessment['status'] = blocked
-      ? 'bloqueado'
-      : realScore !== null && realScore < 65
-      ? 'alerta'
-      : 'apto';
-
-    return {
-      area,
-      status,
-      blocked,
-      selfScore,
-      realScore,
-      combinedScore,
+    pilares[focusId] = {
+      focusId,
+      title: meta.title,
+      shortTitle: meta.shortTitle,
+      description: meta.description,
+      score_teorico: T,
+      score_pratico: P,
+      score_final,
+      delta,
+      alinhamento,
+      status_horizontal,
+      motivo_bloqueio,
+      blockedForVertical,
       reasons,
-      blockReasons,
     };
+  }
+
+  // 5.3 Seleção Dinâmica da Linha Vertical + Rastreio de Mudança de Rota
+  const hipotese_inicial_dia1 = [...FOCUS_IDS].sort(
+    (a, b) => pilares[b].score_teorico - pilares[a].score_teorico
+  )[0];
+
+  const verticalRankPenalty = (p: PillarCrossResult): number => {
+    if (p.blockedForVertical) return 3;
+    if (p.status_horizontal === 'RESTRITO') return 2;
+    if (p.alinhamento === 'DISTANCIAMENTO_NEGATIVO') return 1;
+    return 0;
+  };
+
+  const eligible = FOCUS_IDS.map((id) => pilares[id])
+    .filter((p) => !p.blockedForVertical)
+    .sort((a, b) => {
+      const penaltyDiff = verticalRankPenalty(a) - verticalRankPenalty(b);
+      if (penaltyDiff !== 0) return penaltyDiff;
+      return b.score_final - a.score_final;
+    });
+
+  const linha_vertical_recomendada: FocusId | null =
+    eligible.length > 0 ? eligible[0].focusId : null;
+
+  const linha_vertical_label = linha_vertical_recomendada
+    ? FOCUS_META[linha_vertical_recomendada].title
+    : 'NENHUMA (Plano de Ajuste / Pausa)';
+
+  const houve_mudanca_de_rota = Boolean(
+    hasCheckpoints &&
+      linha_vertical_recomendada !== null &&
+      linha_vertical_recomendada !== hipotese_inicial_dia1
+  );
+
+  const mensagem_mudanca = houve_mudanca_de_rota
+    ? `🔄 Mudança de Rota: No Dia 1 o DISC apontava ${FOCUS_META[hipotese_inicial_dia1].shortTitle}, mas na prática o desempenho puxou para ${FOCUS_META[linha_vertical_recomendada!].shortTitle}.`
+    : null;
+
+  const orderedPillars = FOCUS_IDS.map((id) => pilares[id]).sort((a, b) => {
+    const penaltyDiff = verticalRankPenalty(a) - verticalRankPenalty(b);
+    if (penaltyDiff !== 0) return penaltyDiff;
+    return b.score_final - a.score_final;
   });
-
-  const eligibleSorted = [...areaAssessments]
-    .filter((a) => !a.blocked)
-    .sort((a, b) => b.combinedScore - a.combinedScore);
-
-  const recommendedPrimary: TArea | null =
-    eligibleSorted.length > 0 && (overallAverage === null || overallAverage >= 2.5)
-      ? eligibleSorted[0].area
-      : null;
-
-  const finalAssessments = areaAssessments.map((assessment) => {
-    if (assessment.area === recommendedPrimary && !assessment.blocked) {
-      return {
-        ...assessment,
-        status: 'recomendado' as const,
-      };
-    }
-    return assessment;
-  });
-
-  const recommendedSupport = eligibleSorted
-    .filter((a) => a.area !== recommendedPrimary)
-    .slice(0, 2)
-    .map((a) => a.area);
 
   let summaryReason = '';
-  if (!recommendedPrimary) {
+  if (!linha_vertical_recomendada) {
     summaryReason =
-      'Nenhuma área está liberada como foco principal no momento devido a bloqueios graves nos checkpoints (média abaixo de 2,50 ou notas 1 nos critérios centrais). Priorize feedback estruturado e meta SMART.';
+      'Todos os 3 pilares estão bloqueados ou restritos pelos critérios do último checkpoint. Recomendação: NENHUMA (Plano de Ajuste / Pausa) até regularizar as travas.';
   } else {
-    const rec = finalAssessments.find((a) => a.area === recommendedPrimary)!;
-    const blockedPortaria = finalAssessments.find(
-      (a) => a.area === 'Portaria & Compliance' && a.blocked
-    );
-    const portariaNote = blockedPortaria
-      ? ` Portaria & Compliance foi descartada/bloqueada (${blockedPortaria.blockReasons[0]}).`
-      : '';
-    summaryReason = hasCheckpoints
-      ? `Foco principal recomendado: ${recommendedPrimary} (aderência combinada ${rec.combinedScore}% — autopercepção ${rec.selfScore}% validada por entrega real de ${rec.realScore}% nos ciclos Dia ${evaluatedCycles.join('/')}).${portariaNote}`
-      : `Recomendação preliminar (Dia 1): ${recommendedPrimary} (autopercepção ${rec.selfScore}% via DISC ${member.disc.predominant}/${member.disc.secondary} + Radar). Confirme após os Checkpoints 30/60/90.${portariaNote}`;
+    const rec = pilares[linha_vertical_recomendada];
+    const stageDesc =
+      estagio_atual === 'DIA_1'
+        ? 'Estágio 0 (Dia 1: 100% Teórico)'
+        : `${estagio_atual} (${Math.round(blend.theoretical * 100)}% Teórico + ${Math.round(
+            blend.practical * 100
+          )}% Prático)`;
+    summaryReason = `${stageDesc} → Linha Vertical recomendada: ${rec.title} (Score Final ${formatDecimalPtBr(
+      rec.score_final,
+      1
+    )} · Teórico ${formatDecimalPtBr(rec.score_teorico, 1)}${
+      rec.score_pratico !== null ? ` · Prático ${formatDecimalPtBr(rec.score_pratico, 1)}` : ''
+    }).`;
   }
 
   let currentSelectionConflict: string | null = null;
-  if (member.tAllocation.verticalSpecialty) {
-    const selectedAssessment = finalAssessments.find(
-      (a) => a.area === member.tAllocation.verticalSpecialty
-    );
-    if (selectedAssessment?.blocked) {
-      currentSelectionConflict = `A alocação atual em "${selectedAssessment.area}" conflita com o cruzamento real: ${selectedAssessment.blockReasons.join(' ')}`;
+  if (member.tAllocation.useManualOverride && member.tAllocation.verticalSpecialty) {
+    const selectedPillar = pilares[member.tAllocation.verticalSpecialty];
+    if (selectedPillar?.blockedForVertical) {
+      currentSelectionConflict = `A seleção manual em "${selectedPillar.title}" conflita com as travas atuais: ${selectedPillar.motivo_bloqueio}`;
     }
   }
 
   return {
+    estagio_atual,
+    weights: {
+      theoretical: Math.round(blend.theoretical * 100),
+      practical: Math.round(blend.practical * 100),
+    },
+    hipotese_inicial_dia1,
+    linha_vertical_recomendada,
+    linha_vertical_label,
+    houve_mudanca_de_rota,
+    mensagem_mudanca,
+    pilares,
+    orderedPillars,
     hasCheckpoints,
     evaluatedCycles,
     overallAverage,
-    minComplianceScore,
-    minTrustScore,
-    scoreOneEvents: scoreOneEvents.map(({ cycle, criterionLabel }) => ({
-      cycle,
-      criterionLabel,
-    })),
+    latestCheckpointScores,
+    scoreOneEvents,
     complianceFailures,
     divergences,
-    areaAssessments: finalAssessments,
-    recommendedPrimary,
-    recommendedSupport,
     summaryReason,
     currentSelectionConflict,
   };
@@ -865,6 +932,7 @@ export function upsertMemberFromAssessment(
     tAllocation: {
       verticalSpecialty: '',
       horizontalSupport: [],
+      useManualOverride: false,
       notes: '',
     },
     submissionSource: payload.submissionSource ?? 'lideranca',
@@ -895,7 +963,7 @@ export function getLatestFilledCheckpointSummary(member: TeamMember): {
 }
 
 /* ============================================================================
- * BUG-03 — Helpers de Calendário Anual (Dia / Semana / Mês + histórico)
+ * Calendário Anual (Dia / Semana / Mês + histórico)
  * ============================================================================ */
 
 export function parseIsoDateLocal(isoDate: string): Date {
@@ -928,7 +996,7 @@ export function addMonthsIso(isoDate: string, deltaMonths: number): string {
 }
 
 export function getWeekdayFromIsoDate(isoDate: string): Weekday {
-  const jsDay = parseIsoDateLocal(isoDate).getDay(); // 0=Dom, 1=Seg..6=Sab
+  const jsDay = parseIsoDateLocal(isoDate).getDay();
   const index = jsDay === 0 ? 6 : jsDay - 1;
   return WEEKDAYS[index];
 }
@@ -1053,7 +1121,7 @@ export function getTasksForPeriod(
 }
 
 /* ============================================================================
- * BUG-04 — Helpers de Observações com Histórico e Board Kanban
+ * Observações com Histórico & Board 7 Etapas
  * ============================================================================ */
 
 export function addTaskObservation(
@@ -1140,9 +1208,6 @@ export function moveTaskToStatus(
   };
 }
 
-/**
- * Move o card para 💥 Falha Crítica exigindo registro do motivo no histórico de observações com data/hora.
- */
 export function moveTaskToCriticalFailure(
   task: WeeklyTask,
   reason: string,
@@ -1158,10 +1223,6 @@ export function moveTaskToCriticalFailure(
   return addTaskObservation(moved, `[💥 Falha Crítica] ${cleaned}`, author, timestampIso);
 }
 
-/**
- * Atalhos visuais das reações da Guarda Alta (👀, 🎒, ⚔️, 🏁).
- * Ativar 🎒 / ⚔️ / 🏁 também avança o card para a etapa correspondente no Board.
- */
 export function applyReactionShortcut(
   task: WeeklyTask,
   reaction: TaskReaction,
@@ -1190,7 +1251,6 @@ export function applyReactionShortcut(
     return moveTaskToStatus(baseUpdated, 'em_missao', referenceDateIso);
   }
 
-  // 🏁 avança conforme o tipo de revisão exigido (ou conclui se não houver revisão)
   const targetForFinish: TaskStatus =
     task.reviewType === 'conselho' || task.reviewType === 'ambas'
       ? 'crivo_conselho'
@@ -1231,10 +1291,6 @@ export function toggleTaskCompletionForDate(
     updatedAt: new Date().toISOString(),
   };
 }
-
-/* ============================================================================
- * Formatação pt-BR
- * ============================================================================ */
 
 export function formatDecimalPtBr(value: number, fractionDigits = 2): string {
   return value.toLocaleString('pt-BR', {

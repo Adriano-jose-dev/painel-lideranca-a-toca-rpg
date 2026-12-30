@@ -66,6 +66,11 @@ export function LeadershipApp() {
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(
     () => tocaRepository.loadState().members[0]?.id ?? null
   );
+  const [autoIngestedBanner, setAutoIngestedBanner] = useState<{
+    count: number;
+    latestName: string;
+    latestMemberId: string;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const adapterInfo = useMemo(() => tocaRepository.getAdapterInfo(), []);
@@ -74,20 +79,52 @@ export function LeadershipApp() {
     tocaRepository.saveState(appState);
   }, [appState]);
 
-  // Sincronização em tempo real quando um candidato envia em outra aba (?modo=candidato)
-  const refreshQueue = useCallback(() => {
-    setSubmissionsQueue(tocaRepository.listSubmissions());
+  /**
+   * Auto-ingestão imediata das submissões vindas do link público (?modo=candidato)
+   * no mesmo navegador: ao abrir o painel, ao voltar o foco da aba ou via evento `storage`,
+   * consome automaticamente a fila criando fichas isoladas visíveis na Pasta da Equipe.
+   */
+  const syncAndAutoIngestQueue = useCallback(() => {
+    const pending = tocaRepository.listPendingSubmissions();
+    if (pending.length === 0) {
+      setSubmissionsQueue(tocaRepository.listSubmissions());
+      return;
+    }
+
+    setAppState((prevState) => {
+      const processed = tocaRepository.processAllPendingSubmissions(prevState, 'isolate');
+      setSubmissionsQueue(processed.queue);
+      if (processed.createdMembers.length > 0) {
+        const latest = processed.createdMembers[processed.createdMembers.length - 1];
+        setSelectedMemberId(latest.id);
+        setAutoIngestedBanner({
+          count: processed.createdMembers.length,
+          latestName: latest.name,
+          latestMemberId: latest.id,
+        });
+      }
+      return processed.state;
+    });
   }, []);
 
   useEffect(() => {
+    syncAndAutoIngestQueue();
+
     const handleStorage = (event: StorageEvent) => {
       if (event.key === INGESTION_QUEUE_STORAGE_KEY || event.key === null) {
-        refreshQueue();
+        syncAndAutoIngestQueue();
       }
     };
+    const handleFocus = () => {
+      syncAndAutoIngestQueue();
+    };
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [refreshQueue]);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [syncAndAutoIngestQueue]);
 
   const pendingSubmissions = useMemo(
     () => submissionsQueue.filter((item) => item.status === 'pending_triage'),
@@ -124,7 +161,7 @@ export function LeadershipApp() {
   }> => {
     const { record } = await tocaRepository.submitPublicAssessment(input);
     if (!options.processImmediately) {
-      refreshQueue();
+      setSubmissionsQueue(tocaRepository.listSubmissions());
       return {
         submissionId: record.id,
         member: null,
@@ -170,6 +207,28 @@ export function LeadershipApp() {
 
   const handleDiscardSubmission = (submissionId: string) => {
     setSubmissionsQueue(tocaRepository.discardSubmission(submissionId));
+  };
+
+  const handleImportPortableCode = (code: string): { ok: boolean; message: string } => {
+    try {
+      const imported = tocaRepository.importPortableCode(appState, code, 'isolate');
+      setAppState(imported.state);
+      setSubmissionsQueue(imported.queue);
+      setSelectedMemberId(imported.member.id);
+      setActiveModule('team');
+      return {
+        ok: true,
+        message: `Ficha de ${imported.member.name} (${imported.member.discordNick}) importada e apurada com sucesso!`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível ler este código. Copie o comprovante completo (TOCA1:...).',
+      };
+    }
   };
 
   const handleOpenMemberFolder = (memberId: string) => {
@@ -455,6 +514,38 @@ export function LeadershipApp() {
             </div>
           </header>
 
+          {autoIngestedBanner && (
+            <div
+              role="status"
+              className="rounded-2xl bg-musgo/25 border border-fogueira/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-pergaminho"
+            >
+              <span>
+                <strong className="text-fogueira">Nova submissão recebida do link público:</strong>{' '}
+                {autoIngestedBanner.count} ficha(s) criada(s) automaticamente na Pasta da Equipe (mais
+                recente: <strong>{autoIngestedBanner.latestName}</strong>).
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleOpenMemberFolder(autoIngestedBanner.latestMemberId);
+                    setAutoIngestedBanner(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg font-bold bg-fogueira text-nanquim hover:bg-fogueira/90"
+                >
+                  Abrir ficha agora
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoIngestedBanner(null)}
+                  className="px-2.5 py-1.5 rounded-lg bg-nanquim/70 text-pergaminho/80 border border-terracota/40"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeModule === 'disc' && (
             <DiscRadarForm
               pendingSubmissionsCount={pendingSubmissions.length}
@@ -469,7 +560,8 @@ export function LeadershipApp() {
               members={appState.members}
               selectedMemberId={selectedMemberId}
               pendingSubmissions={pendingSubmissions}
-              onRefreshQueue={refreshQueue}
+              onRefreshQueue={syncAndAutoIngestQueue}
+              onImportPortableCode={handleImportPortableCode}
               onProcessSubmission={handleProcessSingleSubmission}
               onProcessAllSubmissions={handleProcessAllSubmissions}
               onDiscardSubmission={handleDiscardSubmission}
