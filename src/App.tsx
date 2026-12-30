@@ -1,5 +1,6 @@
 import { Suspense, lazy, useMemo } from 'react';
 import { CandidatePublicPage } from './components/CandidatePublicPage';
+import { TocaErrorBoundary } from './components/TocaErrorBoundary';
 
 /**
  * Code-splitting estrito por perfil de acesso:
@@ -32,27 +33,31 @@ export function App() {
 
   if (route.isCandidateMode) {
     return (
-      <CandidatePublicPage
-        batchLabel={route.batchLabel}
-        discordId={route.discordId}
-        ticketId={route.ticketId}
-      />
+      <TocaErrorBoundary>
+        <CandidatePublicPage
+          batchLabel={route.batchLabel}
+          discordId={route.discordId}
+          ticketId={route.ticketId}
+        />
+      </TocaErrorBoundary>
     );
   }
 
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-nanquim text-pergaminho flex items-center justify-center p-6">
-          <div className="toca-card rounded-2xl px-6 py-5 text-center space-y-2">
-            <p className="font-display uppercase text-2xl text-fogueira">A Toca RPG</p>
-            <p className="text-xs text-pergaminho/75">Carregando Painel da Liderança...</p>
+    <TocaErrorBoundary>
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-nanquim text-pergaminho flex items-center justify-center p-6">
+            <div className="toca-card rounded-2xl px-6 py-5 text-center space-y-2">
+              <p className="font-display uppercase text-2xl text-fogueira">A Toca RPG</p>
+              <p className="text-xs text-pergaminho/75">Carregando Painel da Liderança...</p>
+            </div>
           </div>
-        </div>
-      }
-    >
-      <LeadershipApp />
-    </Suspense>
+        }
+      >
+        <LeadershipApp />
+      </Suspense>
+    </TocaErrorBoundary>
   );
 }
 

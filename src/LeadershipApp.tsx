@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
+  CloudUpload,
   Flame,
-  KeyRound,
-  Lock,
-  LogIn,
   LogOut,
   Menu,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { DiscRadarForm } from './components/DiscRadarForm';
+import { LeadershipLoginGate } from './components/LeadershipLoginGate';
 import { Sidebar } from './components/Sidebar';
 import { TeamFolder } from './components/TeamFolder';
 import { WeeklyChecklist } from './components/WeeklyChecklist';
@@ -63,11 +63,12 @@ function generateTaskUuid(): string {
   return `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+type CloudSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
 export function LeadershipApp() {
   const adapterInfo = useMemo(() => tocaRepository.getAdapterInfo(), []);
   const requiresSupabaseAuth = adapterInfo.requiresSupabaseAuth;
 
-  // Estado de autenticação Supabase (role=lideranca) quando VITE_SUPABASE_URL/ANON_KEY estão setados
   const [authChecking, setAuthChecking] = useState<boolean>(() => requiresSupabaseAuth);
   const [authSession, setAuthSession] = useState<LeadershipAuthSession | null>(null);
   const [loginEmail, setLoginEmail] = useState('');
@@ -75,7 +76,6 @@ export function LeadershipApp() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  // Estado de dados (em modo Supabase inicia vazio até autenticar com role=lideranca)
   const [appState, setAppState] = useState<PersistedAppState>(() => tocaRepository.loadState());
   const appStateRef = useRef<PersistedAppState>(appState);
   useEffect(() => {
@@ -88,8 +88,9 @@ export function LeadershipApp() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<CloudSaveStatus>('idle');
 
-  // PIN leve (usado apenas no fallback localStorage quando Supabase não está configurado)
+  // PIN leve (usado apenas no fallback localStorage)
   const [accessConfig, setAccessConfig] = useState<LeadershipAccessConfig>(() =>
     tocaRepository.getLeadershipAccessConfig()
   );
@@ -100,8 +101,8 @@ export function LeadershipApp() {
   const [pinError, setPinError] = useState('');
 
   const [activeModule, setActiveModule] = useState<AppModule>('disc');
-  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(
-    () => (!requiresSupabaseAuth ? tocaRepository.loadState().members[0]?.id ?? null : null)
+  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(() =>
+    !requiresSupabaseAuth ? tocaRepository.loadState().members[0]?.id ?? null : null
   );
   const [autoIngestedBanner, setAutoIngestedBanner] = useState<{
     count: number;
@@ -110,18 +111,107 @@ export function LeadershipApp() {
   } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // DEV-01: Rastreia gravações debounced pendentes para evitar race condition com polling/focus
   const syncInFlightRef = useRef(false);
-  const memberSaveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const taskSaveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const inFlightWritesCountRef = useRef(0);
+  const savedBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingMemberSavesRef = useRef<
+    Map<string, { timer: ReturnType<typeof setTimeout>; payload: TeamMember }>
+  >(new Map());
+  const pendingTaskSavesRef = useRef<
+    Map<string, { timer: ReturnType<typeof setTimeout>; payload: WeeklyTask }>
+  >(new Map());
+
+  const hasPendingCloudWrites = useCallback(
+    () =>
+      pendingMemberSavesRef.current.size > 0 ||
+      pendingTaskSavesRef.current.size > 0 ||
+      inFlightWritesCountRef.current > 0,
+    []
+  );
+
+  const markWriteStarted = useCallback(() => {
+    inFlightWritesCountRef.current += 1;
+    if (savedBadgeTimerRef.current) {
+      clearTimeout(savedBadgeTimerRef.current);
+      savedBadgeTimerRef.current = null;
+    }
+    setSaveStatus('saving');
+  }, []);
+
+  const markWriteFinished = useCallback((ok: boolean) => {
+    inFlightWritesCountRef.current = Math.max(0, inFlightWritesCountRef.current - 1);
+    if (!ok) {
+      setSaveStatus('error');
+      return;
+    }
+    if (
+      inFlightWritesCountRef.current === 0 &&
+      pendingMemberSavesRef.current.size === 0 &&
+      pendingTaskSavesRef.current.size === 0
+    ) {
+      setSaveStatus('saved');
+      if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
+      savedBadgeTimerRef.current = setTimeout(() => {
+        setSaveStatus('idle');
+      }, 2800);
+    }
+  }, []);
+
+  const flushPendingCloudWrites = useCallback(async () => {
+    if (!requiresSupabaseAuth) return;
+
+    const memberEntries = Array.from(pendingMemberSavesRef.current.entries());
+    pendingMemberSavesRef.current.clear();
+    const taskEntries = Array.from(pendingTaskSavesRef.current.entries());
+    pendingTaskSavesRef.current.clear();
+
+    for (const [, entry] of memberEntries) clearTimeout(entry.timer);
+    for (const [, entry] of taskEntries) clearTimeout(entry.timer);
+
+    if (memberEntries.length === 0 && taskEntries.length === 0) return;
+
+    markWriteStarted();
+    try {
+      await Promise.all([
+        ...memberEntries.map(([, entry]) =>
+          tocaRepository.saveMemberAsync(appStateRef.current, entry.payload)
+        ),
+        ...taskEntries.map(([, entry]) =>
+          tocaRepository.saveTaskAsync(appStateRef.current, entry.payload)
+        ),
+      ]);
+      markWriteFinished(true);
+    } catch (err) {
+      markWriteFinished(false);
+      setCloudError(
+        err instanceof Error ? err.message : 'Falha ao salvar alterações pendentes no Supabase.'
+      );
+    }
+  }, [requiresSupabaseAuth, markWriteStarted, markWriteFinished]);
 
   useEffect(() => {
-    const memberTimers = memberSaveTimersRef.current;
-    const taskTimers = taskSaveTimersRef.current;
+    const memberMap = pendingMemberSavesRef.current;
+    const taskMap = pendingTaskSavesRef.current;
     return () => {
-      memberTimers.forEach((timer) => clearTimeout(timer));
-      taskTimers.forEach((timer) => clearTimeout(timer));
+      memberMap.forEach((entry) => clearTimeout(entry.timer));
+      taskMap.forEach((entry) => clearTimeout(entry.timer));
+      if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
     };
   }, []);
+
+  // Proteção contra fechamento acidental da aba enquanto há gravações na nuvem pendentes
+  useEffect(() => {
+    if (!requiresSupabaseAuth) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasPendingCloudWrites()) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [requiresSupabaseAuth, hasPendingCloudWrites]);
 
   // Em fallback localStorage, persiste alterações locais automaticamente
   useEffect(() => {
@@ -130,7 +220,7 @@ export function LeadershipApp() {
     }
   }, [appState, requiresSupabaseAuth]);
 
-  // Restaura sessão Supabase Auth (e valida role=lideranca) ao montar
+  // Restaura sessão Supabase Auth (e valida role=lideranca via app_metadata) ao montar
   useEffect(() => {
     if (!requiresSupabaseAuth) return;
     let active = true;
@@ -154,55 +244,66 @@ export function LeadershipApp() {
     };
   }, [requiresSupabaseAuth]);
 
-  /**
-   * Sincronização + Auto-ingestão imediata das novas submissões:
-   * - No modo Supabase (somente autenticado com role=lideranca): busca `disc_submissions`,
-   *   `team_members` e `weekly_tasks`, processa pendentes criando fichas isoladas e atualiza o banco.
-   * - No modo localStorage fallback: consome a fila local do mesmo navegador automaticamente.
-   */
-  const syncAndAutoIngestQueue = useCallback(async () => {
-    if (requiresSupabaseAuth && !authSession?.user.isLeadership) {
-      return;
-    }
-    if (syncInFlightRef.current) return;
-    syncInFlightRef.current = true;
-    setIsSyncing(true);
+  const syncAndAutoIngestQueue = useCallback(
+    async (options?: { forceFlush?: boolean }) => {
+      if (requiresSupabaseAuth && !authSession?.user.isLeadership) {
+        return;
+      }
 
-    try {
-      const synced = await tocaRepository.syncLeadershipData(appStateRef.current, {
-        autoIngest: true,
-        mode: 'isolate',
-      });
-      setAppState(synced.state);
-      setSubmissionsQueue(synced.queue);
-      setLastSyncedAt(synced.syncedAt);
-      setCloudError(null);
+      // DEV-01: Em sync automático (polling/focus), não sobrescreve edições locais ainda no debounce
+      if (requiresSupabaseAuth && hasPendingCloudWrites()) {
+        if (options?.forceFlush) {
+          await flushPendingCloudWrites();
+        } else {
+          return;
+        }
+      }
 
-      if (synced.createdMembers.length > 0) {
-        const latest = synced.createdMembers[synced.createdMembers.length - 1];
-        setSelectedMemberId(latest.id);
-        setAutoIngestedBanner({
-          count: synced.createdMembers.length,
-          latestName: latest.name,
-          latestMemberId: latest.id,
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setIsSyncing(true);
+
+      try {
+        const synced = await tocaRepository.syncLeadershipData(appStateRef.current, {
+          autoIngest: true,
+          mode: 'isolate',
         });
-      } else if (!selectedMemberId && synced.state.members.length > 0) {
-        setSelectedMemberId(synced.state.members[0].id);
+        setAppState(synced.state);
+        setSubmissionsQueue(synced.queue);
+        setLastSyncedAt(synced.syncedAt);
+        setCloudError(null);
+
+        if (synced.createdMembers.length > 0) {
+          const latest = synced.createdMembers[synced.createdMembers.length - 1];
+          setSelectedMemberId(latest.id);
+          setAutoIngestedBanner({
+            count: synced.createdMembers.length,
+            latestName: latest.name,
+            latestMemberId: latest.id,
+          });
+        } else if (!selectedMemberId && synced.state.members.length > 0) {
+          setSelectedMemberId(synced.state.members[0].id);
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao sincronizar dados com o Supabase.';
+        setCloudError(msg);
+        if (/sessão expirada|role=lideranca/i.test(msg)) {
+          setAuthSession(null);
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncing(false);
       }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Erro ao sincronizar dados com o Supabase.';
-      setCloudError(msg);
-      if (/sessão expirada|role=lideranca/i.test(msg)) {
-        setAuthSession(null);
-      }
-    } finally {
-      syncInFlightRef.current = false;
-      setIsSyncing(false);
-    }
-  }, [requiresSupabaseAuth, authSession, selectedMemberId]);
+    },
+    [
+      requiresSupabaseAuth,
+      authSession,
+      selectedMemberId,
+      hasPendingCloudWrites,
+      flushPendingCloudWrites,
+    ]
+  );
 
   // Carga inicial, assinatura Realtime / Storage, evento focus e polling leve de segurança
   useEffect(() => {
@@ -257,7 +358,6 @@ export function LeadershipApp() {
     [appState.tasks]
   );
 
-  // Autenticação Supabase Auth (role=lideranca)
   const handleSupabaseLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
@@ -269,9 +369,7 @@ export function LeadershipApp() {
       setCloudError(null);
     } catch (err) {
       setLoginError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível autenticar na área da Liderança.'
+        err instanceof Error ? err.message : 'Não foi possível autenticar na área da Liderança.'
       );
     } finally {
       setLoginLoading(false);
@@ -279,6 +377,7 @@ export function LeadershipApp() {
   };
 
   const handleSupabaseSignOut = async () => {
+    await flushPendingCloudWrites();
     await tocaRepository.signOut();
     setAuthSession(null);
     setAppState(tocaRepository.loadState());
@@ -287,9 +386,9 @@ export function LeadershipApp() {
     setAutoIngestedBanner(null);
     setCloudError(null);
     setLastSyncedAt(null);
+    setSaveStatus('idle');
   };
 
-  // Envio a partir do Módulo A dentro do Painel da Liderança
   const handleLeadershipRawSubmit = async (
     input: RawDiscSubmissionInput,
     options: { mode: 'isolate' | 'upsert'; processImmediately: boolean }
@@ -302,6 +401,7 @@ export function LeadershipApp() {
     const { record } = await tocaRepository.submitPublicAssessment(input);
 
     if (requiresSupabaseAuth) {
+      await flushPendingCloudWrites();
       const synced = await tocaRepository.syncLeadershipData(appStateRef.current, {
         autoIngest: options.processImmediately,
         mode: options.mode,
@@ -364,9 +464,7 @@ export function LeadershipApp() {
         setCloudError(null);
       })
       .catch((err) => {
-        setCloudError(
-          err instanceof Error ? err.message : 'Erro ao processar submissão da fila.'
-        );
+        setCloudError(err instanceof Error ? err.message : 'Erro ao processar submissão da fila.');
       });
   };
 
@@ -439,25 +537,34 @@ export function LeadershipApp() {
     const optimistic = tocaRepository.saveMember(appStateRef.current, updated);
     setAppState(optimistic);
     if (requiresSupabaseAuth) {
-      const existingTimer = memberSaveTimersRef.current.get(updated.id);
-      if (existingTimer) clearTimeout(existingTimer);
+      const existing = pendingMemberSavesRef.current.get(updated.id);
+      if (existing) clearTimeout(existing.timer);
+      setSaveStatus('saving');
       const timer = setTimeout(() => {
-        memberSaveTimersRef.current.delete(updated.id);
-        void tocaRepository.saveMemberAsync(appStateRef.current, updated).catch((err) => {
-          setCloudError(
-            err instanceof Error ? err.message : 'Falha ao salvar ficha no Supabase.'
-          );
-        });
+        pendingMemberSavesRef.current.delete(updated.id);
+        markWriteStarted();
+        void tocaRepository
+          .saveMemberAsync(appStateRef.current, updated)
+          .then(() => {
+            setCloudError(null);
+            markWriteFinished(true);
+          })
+          .catch((err) => {
+            markWriteFinished(false);
+            setCloudError(
+              err instanceof Error ? err.message : 'Falha ao salvar ficha no Supabase.'
+            );
+          });
       }, 350);
-      memberSaveTimersRef.current.set(updated.id, timer);
+      pendingMemberSavesRef.current.set(updated.id, { timer, payload: updated });
     }
   };
 
   const handleDeleteMember = (memberId: string) => {
-    const existingTimer = memberSaveTimersRef.current.get(memberId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      memberSaveTimersRef.current.delete(memberId);
+    const existing = pendingMemberSavesRef.current.get(memberId);
+    if (existing) {
+      clearTimeout(existing.timer);
+      pendingMemberSavesRef.current.delete(memberId);
     }
     const optimistic = tocaRepository.deleteMember(appStateRef.current, memberId);
     setAppState(optimistic);
@@ -465,11 +572,19 @@ export function LeadershipApp() {
       setSelectedMemberId(optimistic.members[0]?.id ?? null);
     }
     if (requiresSupabaseAuth) {
-      void tocaRepository.deleteMemberAsync(appStateRef.current, memberId).catch((err) => {
-        setCloudError(
-          err instanceof Error ? err.message : 'Falha ao excluir ficha no Supabase.'
-        );
-      });
+      markWriteStarted();
+      void tocaRepository
+        .deleteMemberAsync(appStateRef.current, memberId)
+        .then(() => {
+          setCloudError(null);
+          markWriteFinished(true);
+        })
+        .catch((err) => {
+          markWriteFinished(false);
+          setCloudError(
+            err instanceof Error ? err.message : 'Falha ao excluir ficha no Supabase.'
+          );
+        });
     }
   };
 
@@ -508,11 +623,19 @@ export function LeadershipApp() {
     const optimistic = tocaRepository.saveTask(appStateRef.current, created);
     setAppState(optimistic);
     if (requiresSupabaseAuth) {
-      void tocaRepository.saveTaskAsync(appStateRef.current, created).catch((err) => {
-        setCloudError(
-          err instanceof Error ? err.message : 'Falha ao gravar nova tarefa no Supabase.'
-        );
-      });
+      markWriteStarted();
+      void tocaRepository
+        .saveTaskAsync(appStateRef.current, created)
+        .then(() => {
+          setCloudError(null);
+          markWriteFinished(true);
+        })
+        .catch((err) => {
+          markWriteFinished(false);
+          setCloudError(
+            err instanceof Error ? err.message : 'Falha ao gravar nova tarefa no Supabase.'
+          );
+        });
     }
   };
 
@@ -520,34 +643,51 @@ export function LeadershipApp() {
     const optimistic = tocaRepository.saveTask(appStateRef.current, updated);
     setAppState(optimistic);
     if (requiresSupabaseAuth) {
-      const existingTimer = taskSaveTimersRef.current.get(updated.id);
-      if (existingTimer) clearTimeout(existingTimer);
+      const existing = pendingTaskSavesRef.current.get(updated.id);
+      if (existing) clearTimeout(existing.timer);
+      setSaveStatus('saving');
       const timer = setTimeout(() => {
-        taskSaveTimersRef.current.delete(updated.id);
-        void tocaRepository.saveTaskAsync(appStateRef.current, updated).catch((err) => {
-          setCloudError(
-            err instanceof Error ? err.message : 'Falha ao atualizar tarefa no Supabase.'
-          );
-        });
+        pendingTaskSavesRef.current.delete(updated.id);
+        markWriteStarted();
+        void tocaRepository
+          .saveTaskAsync(appStateRef.current, updated)
+          .then(() => {
+            setCloudError(null);
+            markWriteFinished(true);
+          })
+          .catch((err) => {
+            markWriteFinished(false);
+            setCloudError(
+              err instanceof Error ? err.message : 'Falha ao atualizar tarefa no Supabase.'
+            );
+          });
       }, 350);
-      taskSaveTimersRef.current.set(updated.id, timer);
+      pendingTaskSavesRef.current.set(updated.id, { timer, payload: updated });
     }
   };
 
   const handleDeleteTask = (taskId: string) => {
-    const existingTimer = taskSaveTimersRef.current.get(taskId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      taskSaveTimersRef.current.delete(taskId);
+    const existing = pendingTaskSavesRef.current.get(taskId);
+    if (existing) {
+      clearTimeout(existing.timer);
+      pendingTaskSavesRef.current.delete(taskId);
     }
     const optimistic = tocaRepository.deleteTask(appStateRef.current, taskId);
     setAppState(optimistic);
     if (requiresSupabaseAuth) {
-      void tocaRepository.deleteTaskAsync(appStateRef.current, taskId).catch((err) => {
-        setCloudError(
-          err instanceof Error ? err.message : 'Falha ao excluir tarefa no Supabase.'
-        );
-      });
+      markWriteStarted();
+      void tocaRepository
+        .deleteTaskAsync(appStateRef.current, taskId)
+        .then(() => {
+          setCloudError(null);
+          markWriteFinished(true);
+        })
+        .catch((err) => {
+          markWriteFinished(false);
+          setCloudError(
+            err instanceof Error ? err.message : 'Falha ao excluir tarefa no Supabase.'
+          );
+        });
     }
   };
 
@@ -571,11 +711,19 @@ export function LeadershipApp() {
     }));
     if (requiresSupabaseAuth) {
       const changed = nextTasks.filter((t) => t.recurringWeekly);
-      void tocaRepository.saveTasksBatchAsync(appStateRef.current, changed).catch((err) => {
-        setCloudError(
-          err instanceof Error ? err.message : 'Falha ao reabrir tarefas recorrentes no Supabase.'
-        );
-      });
+      markWriteStarted();
+      void tocaRepository
+        .saveTasksBatchAsync(appStateRef.current, changed)
+        .then(() => {
+          setCloudError(null);
+          markWriteFinished(true);
+        })
+        .catch((err) => {
+          markWriteFinished(false);
+          setCloudError(
+            err instanceof Error ? err.message : 'Falha ao reabrir tarefas recorrentes no Supabase.'
+          );
+        });
     }
   };
 
@@ -600,7 +748,6 @@ export function LeadershipApp() {
     URL.revokeObjectURL(url);
   };
 
-  // Controle leve de PIN da Liderança (apenas fallback localStorage)
   const handleSetLeadershipPin = (pin: string) => {
     const nextConfig = tocaRepository.setLeadershipPin(pin);
     tocaRepository.setLeadershipSessionUnlocked(true);
@@ -633,9 +780,6 @@ export function LeadershipApp() {
     }
   };
 
-  /* ============================================================================
-   * 1) PORTÃO DE AUTENTICAÇÃO SUPABASE (`role=lideranca`) — MODO CLOUD
-   * ============================================================================ */
   if (requiresSupabaseAuth && authChecking) {
     return (
       <div className="min-h-screen bg-nanquim text-pergaminho flex items-center justify-center p-6">
@@ -651,184 +795,37 @@ export function LeadershipApp() {
 
   if (requiresSupabaseAuth && !authSession?.user.isLeadership) {
     return (
-      <div className="min-h-screen bg-nanquim text-pergaminho flex items-center justify-center p-4">
-        <form
-          onSubmit={handleSupabaseLoginSubmit}
-          className="toca-card rounded-2xl p-6 md:p-8 w-full max-w-md space-y-5 border-fogueira/50"
-        >
-          <div className="flex items-center gap-3.5">
-            <div className="w-14 h-14 shrink-0 rounded-xl overflow-hidden bg-nanquim border-2 border-fogueira/60 flex items-center justify-center p-0.5">
-              <img
-                src="/assets/A_Toca_RPG_logo.jpeg"
-                alt="Logo oficial A Toca RPG"
-                className="w-full h-full object-contain rounded-lg"
-              />
-            </div>
-            <div>
-              <p className="font-display uppercase text-2xl leading-none text-fogueira">
-                A Toca RPG
-              </p>
-              <p className="font-heading text-xs font-bold uppercase tracking-wider text-pergaminho/90 mt-1">
-                Login da Liderança · Supabase
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-nanquim/70 border border-terracota/35 p-3.5 text-xs text-pergaminho/80 flex items-start gap-2.5">
-            <Lock className="w-4 h-4 text-fogueira shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              Área exclusiva para contas autenticadas com{' '}
-              <strong className="text-fogueira">role=lideranca</strong>. O link público de
-              candidatos (<code>?modo=candidato</code>) permanece aberto sem login.
-            </p>
-          </div>
-
-          {loginError && (
-            <div
-              role="alert"
-              className="text-xs text-pergaminho bg-urucum/30 border border-urucum rounded-xl px-3 py-2.5 flex items-start gap-2"
-            >
-              <AlertTriangle className="w-4 h-4 text-fogueira shrink-0 mt-0.5" />
-              <span>{loginError}</span>
-            </div>
-          )}
-
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="supabase-login-email"
-                className="block text-xs font-semibold uppercase tracking-wider text-pergaminho/85"
-              >
-                E-mail da Liderança
-              </label>
-              <input
-                id="supabase-login-email"
-                type="email"
-                autoComplete="email"
-                value={loginEmail}
-                onChange={(e) => {
-                  setLoginEmail(e.target.value);
-                  setLoginError('');
-                }}
-                placeholder="lideranca@atocarpg.com"
-                autoFocus
-                required
-                className="w-full rounded-xl bg-nanquim/90 border border-terracota/45 px-3.5 py-2.5 text-sm text-pergaminho focus:border-fogueira"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="supabase-login-password"
-                className="block text-xs font-semibold uppercase tracking-wider text-pergaminho/85"
-              >
-                Senha
-              </label>
-              <input
-                id="supabase-login-password"
-                type="password"
-                autoComplete="current-password"
-                value={loginPassword}
-                onChange={(e) => {
-                  setLoginPassword(e.target.value);
-                  setLoginError('');
-                }}
-                placeholder="Digite sua senha..."
-                required
-                className="w-full rounded-xl bg-nanquim/90 border border-terracota/45 px-3.5 py-2.5 text-sm text-pergaminho focus:border-fogueira"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loginLoading}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-urucum hover:bg-terracota text-pergaminho shadow-brasa transition-colors disabled:opacity-60"
-          >
-            <LogIn className="w-4 h-4" />
-            {loginLoading ? 'Autenticando...' : 'Entrar no Painel da Liderança'}
-          </button>
-        </form>
-      </div>
+      <LeadershipLoginGate
+        mode="supabase"
+        email={loginEmail}
+        password={loginPassword}
+        loading={loginLoading}
+        error={loginError}
+        onEmailChange={(v) => {
+          setLoginEmail(v);
+          setLoginError('');
+        }}
+        onPasswordChange={(v) => {
+          setLoginPassword(v);
+          setLoginError('');
+        }}
+        onSubmit={handleSupabaseLoginSubmit}
+      />
     );
   }
 
-  /* ============================================================================
-   * 2) PORTÃO DE PIN LEVE — APENAS NO FALLBACK LOCALSTORAGE
-   * ============================================================================ */
   if (!requiresSupabaseAuth && accessConfig.pinEnabled && !unlocked) {
     return (
-      <div className="min-h-screen bg-nanquim text-pergaminho flex items-center justify-center p-4">
-        <form
-          onSubmit={handleUnlockSubmit}
-          className="toca-card rounded-2xl p-6 md:p-8 w-full max-w-md space-y-5 border-fogueira/50"
-        >
-          <div className="flex items-center gap-3.5">
-            <div className="w-14 h-14 shrink-0 rounded-xl overflow-hidden bg-nanquim border-2 border-fogueira/60 flex items-center justify-center p-0.5">
-              <img
-                src="/assets/A_Toca_RPG_logo.jpeg"
-                alt="Logo oficial A Toca RPG"
-                className="w-full h-full object-contain rounded-lg"
-              />
-            </div>
-            <div>
-              <p className="font-display uppercase text-2xl leading-none text-fogueira">
-                A Toca RPG
-              </p>
-              <p className="font-heading text-xs font-bold uppercase tracking-wider text-pergaminho/90 mt-1">
-                Acesso Restrito · Liderança
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-nanquim/70 border border-terracota/35 p-3.5 text-xs text-pergaminho/80 flex items-start gap-2.5">
-            <Lock className="w-4 h-4 text-fogueira shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              Este painel está protegido por PIN leve da Liderança. O link público de candidatos (
-              <code>?modo=candidato</code>) continua aberto sem login.
-            </p>
-          </div>
-
-          {pinError && (
-            <p
-              role="alert"
-              className="text-xs text-pergaminho bg-urucum/30 border border-urucum rounded-xl px-3 py-2"
-            >
-              {pinError}
-            </p>
-          )}
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="leadership-pin-input"
-              className="block text-xs font-semibold uppercase tracking-wider text-pergaminho/85"
-            >
-              PIN da Liderança
-            </label>
-            <input
-              id="leadership-pin-input"
-              type="password"
-              value={pinAttempt}
-              onChange={(e) => {
-                setPinAttempt(e.target.value);
-                setPinError('');
-              }}
-              placeholder="Digite o PIN cadastrado..."
-              autoFocus
-              required
-              className="w-full rounded-xl bg-nanquim/90 border border-terracota/45 px-3.5 py-2.5 text-sm text-pergaminho focus:border-fogueira"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-urucum hover:bg-terracota text-pergaminho shadow-brasa transition-colors"
-          >
-            <KeyRound className="w-4 h-4" />
-            Desbloquear Painel da Liderança
-          </button>
-        </form>
-      </div>
+      <LeadershipLoginGate
+        mode="pin"
+        pin={pinAttempt}
+        error={pinError}
+        onPinChange={(v) => {
+          setPinAttempt(v);
+          setPinError('');
+        }}
+        onSubmit={handleUnlockSubmit}
+      />
     );
   }
 
@@ -877,7 +874,7 @@ export function LeadershipApp() {
         authUser={authSession?.user ?? null}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
-        onSyncNow={() => void syncAndAutoIngestQueue()}
+        onSyncNow={() => void syncAndAutoIngestQueue({ forceFlush: true })}
         onSignOut={() => void handleSupabaseSignOut()}
         pinEnabled={accessConfig.pinEnabled}
         onSetPin={handleSetLeadershipPin}
@@ -906,6 +903,38 @@ export function LeadershipApp() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* UX-02: Indicador discreto de gravação em nuvem */}
+              {requiresSupabaseAuth && saveStatus !== 'idle' && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border ${
+                    saveStatus === 'saving'
+                      ? 'bg-fogueira/15 border-fogueira/50 text-fogueira'
+                      : saveStatus === 'saved'
+                      ? 'bg-musgo/30 border-musgo text-pergaminho'
+                      : 'bg-urucum/30 border-urucum text-pergaminho'
+                  }`}
+                >
+                  {saveStatus === 'saving' ? (
+                    <>
+                      <CloudUpload className="w-3.5 h-3.5 animate-pulse" />
+                      Salvando...
+                    </>
+                  ) : saveStatus === 'saved' ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-fogueira" />
+                      Salvo na nuvem
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5 text-fogueira" />
+                      Erro ao salvar
+                    </>
+                  )}
+                </span>
+              )}
+
               <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-taverna-profundo/90 border border-fogueira/25 text-xs text-pergaminho/80">
                 <ShieldCheck className="w-3.5 h-3.5 text-fogueira" />
                 {adapterInfo.ingestionLabel}
@@ -915,7 +944,7 @@ export function LeadershipApp() {
                 <>
                   <button
                     type="button"
-                    onClick={() => void syncAndAutoIngestQueue()}
+                    onClick={() => void syncAndAutoIngestQueue({ forceFlush: true })}
                     disabled={isSyncing}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-taverna-profundo hover:bg-taverna text-fogueira border border-fogueira/40 transition-colors disabled:opacity-60"
                   >
@@ -938,6 +967,7 @@ export function LeadershipApp() {
           {cloudError && (
             <div
               role="alert"
+              aria-live="polite"
               className="rounded-2xl bg-urucum/25 border border-urucum px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-pergaminho"
             >
               <span className="flex items-start gap-2">
@@ -957,6 +987,7 @@ export function LeadershipApp() {
           {autoIngestedBanner && (
             <div
               role="status"
+              aria-live="polite"
               className="rounded-2xl bg-musgo/25 border border-fogueira/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-pergaminho"
             >
               <span>
@@ -1000,7 +1031,8 @@ export function LeadershipApp() {
               members={appState.members}
               selectedMemberId={selectedMemberId}
               pendingSubmissions={pendingSubmissions}
-              onRefreshQueue={() => void syncAndAutoIngestQueue()}
+              isCloudMode={requiresSupabaseAuth}
+              onRefreshQueue={() => void syncAndAutoIngestQueue({ forceFlush: true })}
               onImportPortableCode={handleImportPortableCode}
               onProcessSubmission={handleProcessSingleSubmission}
               onProcessAllSubmissions={handleProcessAllSubmissions}

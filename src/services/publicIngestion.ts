@@ -340,14 +340,17 @@ async function postInsertWithSchemaTolerance(params: {
       continue;
     }
 
+    // SEC-04: Não expor hints/nomes internos do PostgreSQL na interface pública do candidato
     throw new Error(
-      `Falha ao gravar em public.disc_submissions (HTTP ${response.status})${
-        errorText ? `: ${errorText.slice(0, 180)}` : '.'
-      }`
+      response.status === 401 || response.status === 403
+        ? `Servidor recusou a gravação no momento (HTTP ${response.status}).`
+        : response.status >= 500
+        ? `Instabilidade temporária no servidor (HTTP ${response.status}).`
+        : `Não foi possível concluir o envio ao servidor (HTTP ${response.status}).`
     );
   }
 
-  throw new Error('Não foi possível concluir o INSERT em public.disc_submissions.');
+  throw new Error('Não foi possível concluir o envio ao servidor no momento.');
 }
 
 export async function submitPublicDiscSubmission(
@@ -393,7 +396,9 @@ export async function submitPublicDiscSubmission(
       };
     } catch (err) {
       const networkError =
-        err instanceof Error ? err.message : 'Falha de rede ao enviar respostas para o Supabase.';
+        err instanceof Error && /^Falha ao enviar|^Servidor recusou|^Instabilidade/.test(err.message)
+          ? err.message
+          : 'Sem conexão com o servidor no momento do envio.';
       appendToLocalIngestionQueue(record);
       return {
         record,
@@ -439,9 +444,9 @@ export async function submitPublicDiscSubmission(
       };
     } catch (err) {
       const networkError =
-        err instanceof Error
+        err instanceof Error && /^Servidor recusou|^Instabilidade|^Não foi possível/.test(err.message)
           ? err.message
-          : 'Sem conexão com o Supabase no momento do envio.';
+          : 'Sem conexão com o servidor no momento do envio.';
       appendToLocalIngestionQueue(record);
       return {
         record,

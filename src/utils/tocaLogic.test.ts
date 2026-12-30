@@ -936,7 +936,7 @@ test('22. Contingência TOCA1: em falha de rede no INSERT do Supabase gera backu
 
   assert.equal(receipt.deliveredToCloud, false);
   assert.equal(receipt.fallbackUsed, true);
-  assert.match(receipt.networkError ?? '', /Failed to fetch/);
+  assert.match(receipt.networkError ?? '', /Sem conexão com o servidor/i);
   assert.ok(receipt.portableCode?.startsWith('TOCA1:'));
 
   const decoded = decodePortableSubmissionCode(receipt.portableCode!);
@@ -1203,4 +1203,100 @@ test('26. Regressão browser fetch: não passa params/instância como `this` ao 
   });
   const session = await repo.signInWithPassword('sawa@atocarpg.com', 'senha');
   assert.equal(session.user.isLeadership, true);
+});
+
+test('27. SEC-01: user_metadata { role: "lideranca" } é REJEITADO (apenas app_metadata concede permissão)', async () => {
+  // Usuário malicioso tenta autopromoção via user_metadata editável pelo cliente
+  assert.equal(
+    hasLeadershipRole({
+      id: 'u-evil',
+      email: 'intruso@exemplo.com',
+      role: 'authenticated',
+      app_metadata: {},
+      user_metadata: { role: 'lideranca', roles: ['lideranca'] },
+    }),
+    false
+  );
+
+  // Apenas app_metadata é aceito
+  assert.equal(
+    hasLeadershipRole({
+      id: 'u-sawa',
+      email: 'sawa@atocarpg.com',
+      role: 'authenticated',
+      app_metadata: { role: 'lideranca' },
+      user_metadata: {},
+    }),
+    true
+  );
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/auth/v1/token?grant_type=password')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'jwt-escalated-attempt',
+          refresh_token: 'ref-attempt',
+          expires_in: 3600,
+          user: {
+            id: 'u-evil',
+            email: 'intruso@exemplo.com',
+            role: 'authenticated',
+            app_metadata: {},
+            user_metadata: { role: 'lideranca' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  const repo = new SupabaseTocaRepository({
+    supabaseUrl: 'https://demo-toca.supabase.co',
+    supabaseAnonKey: 'sb_publishable_demo',
+    fetchImpl: mockFetch,
+  });
+
+  await assert.rejects(
+    () => repo.signInWithPassword('intruso@exemplo.com', 'senha123'),
+    /app_metadata/i
+  );
+});
+
+test('28. SEC-04: Erro HTTP 401 do Postgres no envio público é sanitizado (não vaza SQL/hints na UI)', async () => {
+  const deniedFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        code: '42501',
+        hint: 'Grant the required privileges: GRANT INSERT ON public.disc_submissions TO anon;',
+        message: 'permission denied for table disc_submissions',
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  const { receipt } = await submitPublicDiscSubmission(
+    {
+      candidateInput: 'Candidato Seguro (@seguro)',
+      ageBracket: '18+',
+      assessmentDate: '2026-12-30',
+      batchLabel: 'Lote-Sec',
+      rawAnswers: buildUniformCompletedRawAnswers('D', 'C'),
+      radar: { r1: 4, r2: 4, r3: 4, r4: 4, r5: 4, r6: 4, r7: 4, r8: 4 },
+      source: 'public_link',
+    },
+    {
+      supabaseUrl: 'https://demo-toca.supabase.co',
+      supabaseAnonKey: 'sb_publishable_demo',
+      mode: 'supabase_anon_insert',
+      fetchImpl: deniedFetch,
+    }
+  );
+
+  assert.equal(receipt.deliveredToCloud, false);
+  assert.equal(receipt.fallbackUsed, true);
+  assert.ok(receipt.portableCode?.startsWith('TOCA1:'));
+  assert.match(receipt.networkError ?? '', /HTTP 401/);
+  assert.equal((receipt.networkError ?? '').includes('GRANT INSERT'), false);
+  assert.equal((receipt.networkError ?? '').includes('disc_submissions'), false);
 });

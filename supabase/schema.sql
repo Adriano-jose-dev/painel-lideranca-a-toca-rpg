@@ -1,22 +1,20 @@
 -- ============================================================================
--- Painel da Liderança — A Toca RPG (Schema Supabase + RLS role=lideranca)
+-- Painel da Liderança — A Toca RPG (Schema Supabase + RLS Hardened)
 -- ============================================================================
--- Execute no SQL Editor do Supabase caso as tabelas ainda não existam.
--- 1) Rota pública (?modo=candidato): INSERT anônimo apenas em public.disc_submissions (sem SELECT).
+-- 1) Rota pública (?modo=candidato): INSERT anônimo apenas em public.disc_submissions
+--    (sem SELECT/UPDATE/DELETE para anon, e sem acesso a team_members/weekly_tasks).
 -- 2) Painel da Liderança (/): acesso exclusivo para contas autenticadas com role=lideranca
---    (definido em auth.users.raw_app_meta_data -> {"role": "lideranca"}).
+--    exclusivamente em auth.users.raw_app_meta_data (app_metadata — imutável pelo cliente).
 
 create extension if not exists pgcrypto;
 
--- Helper RLS para validar role=lideranca no JWT do Supabase Auth
+-- SEC-01: Confia EXCLUSIVAMENTE em app_metadata (nunca em user_metadata, que é editável pelo usuário)
 create or replace function public.is_toca_lideranca()
 returns boolean
 language sql
 stable
 as $$
-  select
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'lideranca'
-    or coalesce(auth.jwt() -> 'user_metadata' ->> 'role', '') = 'lideranca';
+  select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'lideranca';
 $$;
 
 -- 1) Submissões públicas brutas do DISC + Radar (write-only para anon)
@@ -24,7 +22,7 @@ create table if not exists public.disc_submissions (
   id uuid primary key default gen_random_uuid(),
   created_at timestamptz not null default now(),
   lote_codigo text,
-  nome_candidato text not null,
+  nome_candidato text not null check (char_length(nome_candidato) between 1 and 160),
   discord_nick text,
   discord_id text,
   ticket_id text,
@@ -80,18 +78,39 @@ create table if not exists public.weekly_tasks (
   updated_at timestamptz not null default now()
 );
 
+-- SEC-02: Privilégios mínimos explícitos por role (Defense in Depth junto com RLS)
+grant usage on schema public to anon, authenticated;
+
+revoke all on table public.disc_submissions from anon;
+revoke all on table public.team_members from anon;
+revoke all on table public.weekly_tasks from anon;
+
+grant insert on table public.disc_submissions to anon;
+grant select, insert, update, delete on table public.disc_submissions to authenticated;
+grant select, insert, update, delete on table public.team_members to authenticated;
+grant select, insert, update, delete on table public.weekly_tasks to authenticated;
+
 -- Ativar RLS em todas as tabelas
 alter table public.disc_submissions enable row level security;
 alter table public.team_members enable row level security;
 alter table public.weekly_tasks enable row level security;
 
--- Políticas: public.disc_submissions
+-- Políticas: public.disc_submissions (INSERT anônimo com validação estrita de estado e tamanho)
 drop policy if exists "public_insert_disc_submissions" on public.disc_submissions;
 create policy "public_insert_disc_submissions"
   on public.disc_submissions
   for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    status in ('pending_triage', 'pendente')
+    and processed_at is null
+    and processed_member_id is null
+    and char_length(nome_candidato) between 1 and 160
+    and jsonb_typeof(respostas_disc) = 'object'
+    and jsonb_typeof(radar_scores) = 'object'
+    and pg_column_size(respostas_disc) <= 8192
+    and pg_column_size(radar_scores) <= 2048
+  );
 
 drop policy if exists "lideranca_all_disc_submissions" on public.disc_submissions;
 create policy "lideranca_all_disc_submissions"
@@ -101,7 +120,7 @@ create policy "lideranca_all_disc_submissions"
   using (public.is_toca_lideranca())
   with check (public.is_toca_lideranca());
 
--- Políticas: public.team_members (exclusivo role=lideranca)
+-- Políticas: public.team_members (exclusivo role=lideranca via app_metadata)
 drop policy if exists "lideranca_all_team_members" on public.team_members;
 create policy "lideranca_all_team_members"
   on public.team_members
@@ -110,7 +129,7 @@ create policy "lideranca_all_team_members"
   using (public.is_toca_lideranca())
   with check (public.is_toca_lideranca());
 
--- Políticas: public.weekly_tasks (exclusivo role=lideranca)
+-- Políticas: public.weekly_tasks (exclusivo role=lideranca via app_metadata)
 drop policy if exists "lideranca_all_weekly_tasks" on public.weekly_tasks;
 create policy "lideranca_all_weekly_tasks"
   on public.weekly_tasks
@@ -127,7 +146,7 @@ exception
   when duplicate_object then null;
 end $$;
 
--- Exemplo para conceder role=lideranca a uma conta já criada em Authentication > Users:
+-- Exemplo para conceder role=lideranca em app_metadata (após criar usuários em Authentication > Users):
 -- update auth.users
 -- set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role": "lideranca"}'::jsonb
--- where email = 'sawa@atocarpg.com';
+-- where email in ('seu-email@exemplo.com', 'sawa@atocarpg.com');
