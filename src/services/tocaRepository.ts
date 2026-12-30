@@ -698,7 +698,7 @@ function memberToSupabaseRow(member: TeamMember): Record<string, unknown> {
     discord_id: member.discord_id ?? null,
     ticket_id: member.ticket_id ?? null,
     age_bracket: member.ageBracket,
-    current_role: member.currentRole,
+    member_role: member.currentRole,
     entry_date: member.entryDate,
     assessment_date: member.assessmentDate,
     disc: member.disc,
@@ -721,7 +721,7 @@ function rowToTeamMember(row: Record<string, unknown>): TeamMember {
     discord_id: typeof row.discord_id === 'string' ? row.discord_id : null,
     ticket_id: typeof row.ticket_id === 'string' ? row.ticket_id : null,
     ageBracket: (row.age_bracket ?? row.faixa_etaria) === '14-17' ? '14-17' : '18+',
-    currentRole: String(row.current_role ?? row.cargo ?? 'Batedor · Trainee (Dia 1)'),
+    currentRole: String(row.member_role ?? row.current_role ?? row.cargo ?? 'Batedor · Trainee (Dia 1)'),
     entryDate: String(row.entry_date ?? row.entryDate ?? nowIso.slice(0, 10)).slice(0, 10),
     assessmentDate: String(row.assessment_date ?? row.assessmentDate ?? nowIso.slice(0, 10)).slice(
       0,

@@ -46,7 +46,7 @@ create table if not exists public.team_members (
   discord_id text,
   ticket_id text,
   age_bracket text not null check (age_bracket in ('14-17', '18+')),
-  current_role text not null,
+  member_role text not null,
   entry_date date not null,
   assessment_date date not null,
   disc jsonb not null,
@@ -119,8 +119,13 @@ create policy "lideranca_all_weekly_tasks"
   using (public.is_toca_lideranca())
   with check (public.is_toca_lideranca());
 
--- Opcional: habilitar Realtime em disc_submissions para auto-ingestão instantânea
--- alter publication supabase_realtime add table public.disc_submissions;
+-- Habilita Realtime em disc_submissions de forma idempotente (seguro rodar mais de uma vez)
+do $$
+begin
+  alter publication supabase_realtime add table public.disc_submissions;
+exception
+  when duplicate_object then null;
+end $$;
 
 -- Exemplo para conceder role=lideranca a uma conta já criada em Authentication > Users:
 -- update auth.users
