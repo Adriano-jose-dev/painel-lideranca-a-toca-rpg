@@ -280,6 +280,13 @@ function buildSupabasePublicHeaders(
   return headers;
 }
 
+function resolveFetch(customFetch?: typeof fetch): typeof fetch {
+  if (customFetch) {
+    return (input, init) => customFetch(input, init);
+  }
+  return (input, init) => globalThis.fetch(input, init);
+}
+
 async function postInsertWithSchemaTolerance(params: {
   endpoint: string;
   anonKey: string;
@@ -287,9 +294,10 @@ async function postInsertWithSchemaTolerance(params: {
   fetchImpl: typeof fetch;
 }): Promise<void> {
   const body: Record<string, unknown> = { ...params.payload };
+  const doFetch = params.fetchImpl;
 
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    const response = await params.fetchImpl(params.endpoint, {
+    const response = await doFetch(params.endpoint, {
       method: 'POST',
       headers: buildSupabasePublicHeaders(params.anonKey, { Prefer: 'return=minimal' }),
       body: JSON.stringify(body),
@@ -347,7 +355,7 @@ export async function submitPublicDiscSubmission(
   configOverride?: PublicIngestionConfig
 ): Promise<{ record: PublicDiscSubmissionRecord; receipt: IngestionReceipt }> {
   const config = configOverride ?? readEnvIngestionConfig();
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl = resolveFetch(config.fetchImpl);
   const processingMode: IngestionProcessingMode =
     config.mode === 'supabase_edge_rpc' ? 'supabase_edge_rpc' : 'triage_queue';
 

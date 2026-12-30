@@ -1330,7 +1330,11 @@ export class SupabaseTocaRepository implements TocaDataRepository {
     this.tasksTable = config.tasksTable?.trim() || 'weekly_tasks';
     this.ingestionMode = config.ingestionMode ?? 'supabase_anon_insert';
     this.edgeFunctionPath = config.edgeFunctionPath ?? '/functions/v1/submit-disc-assessment';
-    this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
+    const customFetch = config.fetchImpl;
+    // Arrow wrapper evita "Failed to execute 'fetch' on 'Window': Illegal invocation" em navegadores
+    this.fetchImpl = customFetch
+      ? (input, init) => customFetch(input, init)
+      : (input, init) => globalThis.fetch(input, init);
   }
 
   getAdapterInfo(): RepositoryAdapterInfo {

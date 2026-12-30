@@ -1147,3 +1147,60 @@ test('25. Factory createTocaRepository alterna entre Supabase e fallback localSt
   assert.equal(cloudRepo.requiresSupabaseAuth(), true);
   assert.equal(cloudRepo.getAdapterInfo().provider, 'supabase');
 });
+
+test('26. Regressão browser fetch: não passa params/instância como `this` ao invocar fetch (evita Illegal invocation)', async () => {
+  // Simula o comportamento estrito de Window.fetch no Chromium/Firefox
+  function strictWindowFetch(this: unknown, input: RequestInfo | URL): Promise<Response> {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+    }
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/auth/v1/token')) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            access_token: 'jwt-ok',
+            refresh_token: 'ref-ok',
+            expires_in: 3600,
+            user: {
+              id: 'u-ok',
+              email: 'sawa@atocarpg.com',
+              role: 'authenticated',
+              app_metadata: { role: 'lideranca' },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    }
+    return Promise.resolve(new Response(null, { status: 201 }));
+  }
+
+  const { receipt } = await submitPublicDiscSubmission(
+    {
+      candidateInput: 'Teste Binding (@binding_ok)',
+      ageBracket: '18+',
+      assessmentDate: '2026-12-30',
+      batchLabel: 'Lote-Bind',
+      rawAnswers: buildUniformCompletedRawAnswers('I', 'C'),
+      radar: { r1: 5, r2: 4, r3: 4, r4: 4, r5: 4, r6: 4, r7: 4, r8: 4 },
+      source: 'public_link',
+    },
+    {
+      supabaseUrl: 'https://demo-toca.supabase.co',
+      supabaseAnonKey: 'sb_publishable_demo_key',
+      mode: 'supabase_anon_insert',
+      fetchImpl: strictWindowFetch as typeof fetch,
+    }
+  );
+  assert.equal(receipt.deliveredToCloud, true);
+  assert.equal(receipt.portableCode, null);
+
+  const repo = new SupabaseTocaRepository({
+    supabaseUrl: 'https://demo-toca.supabase.co',
+    supabaseAnonKey: 'sb_publishable_demo_key',
+    fetchImpl: strictWindowFetch as typeof fetch,
+  });
+  const session = await repo.signInWithPassword('sawa@atocarpg.com', 'senha');
+  assert.equal(session.user.isLeadership, true);
+});
