@@ -8,13 +8,16 @@ import {
   Inbox,
   KeyRound,
   Lock,
+  LogOut,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Unlock,
   Users,
   X,
 } from 'lucide-react';
-import type { AppModule } from '../types/toca';
+import type { AppModule, LeadershipAuthUser } from '../types/toca';
 
 interface SidebarProps {
   activeModule: AppModule;
@@ -25,6 +28,12 @@ interface SidebarProps {
   completedTasksCount: number;
   totalTasksCount: number;
   adapterLabel: string;
+  requiresSupabaseAuth?: boolean;
+  authUser?: LeadershipAuthUser | null;
+  isSyncing?: boolean;
+  lastSyncedAt?: string | null;
+  onSyncNow?: () => void;
+  onSignOut?: () => void;
   pinEnabled: boolean;
   onSetPin: (pin: string) => void;
   onClearPin: () => void;
@@ -44,6 +53,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   completedTasksCount,
   totalTasksCount,
   adapterLabel,
+  requiresSupabaseAuth = false,
+  authUser = null,
+  isSyncing = false,
+  lastSyncedAt = null,
+  onSyncNow,
+  onSignOut,
   pinEnabled,
   onSetPin,
   onClearPin,
@@ -127,6 +142,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setPinMsg('');
     setPinPanelOpen(false);
   };
+
+  const formattedSyncTime = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    : null;
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#1C130D] border-r border-fogueira/25 text-pergaminho">
@@ -268,91 +287,136 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </nav>
 
-      {/* Rodapé com PIN leve opcional, backup JSON e restauração */}
+      {/* Rodapé: Sessão Supabase Auth (ou PIN leve local), sync, backup JSON e restauração */}
       <div className="p-4 border-t border-fogueira/20 space-y-2 bg-nanquim/55">
-        {/* PIN leve da Liderança (opcional) */}
-        {!pinPanelOpen ? (
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPinPanelOpen(true)}
-              className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-nanquim/80 hover:bg-taverna text-pergaminho/90 border border-terracota/40 transition-colors"
-            >
-              {pinEnabled ? (
-                <>
-                  <Lock className="w-3.5 h-3.5 text-fogueira" />
-                  PIN ativo
-                </>
-              ) : (
-                <>
-                  <KeyRound className="w-3.5 h-3.5 text-fogueira" />
-                  PIN da Liderança
-                </>
+        {requiresSupabaseAuth && authUser ? (
+          <div className="rounded-xl bg-taverna-profundo/90 border border-fogueira/35 p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-pergaminho truncate">
+                  {authUser.email}
+                </p>
+                <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-fogueira">
+                  <ShieldCheck className="w-3 h-3" />
+                  role={authUser.role ?? 'lideranca'}
+                </p>
+              </div>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSignOut();
+                    onCloseMobile();
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-urucum/35 hover:bg-urucum text-pergaminho border border-urucum transition-colors"
+                >
+                  <LogOut className="w-3 h-3" />
+                  Sair
+                </button>
               )}
-            </button>
-            {pinEnabled && (
+            </div>
+
+            {onSyncNow && (
               <button
                 type="button"
-                onClick={onLockSession}
-                title="Bloquear painel agora"
-                className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-urucum/30 hover:bg-urucum text-pergaminho border border-urucum transition-colors"
+                onClick={onSyncNow}
+                disabled={isSyncing}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-nanquim/85 hover:bg-taverna text-fogueira border border-fogueira/35 transition-colors disabled:opacity-60"
               >
-                Bloquear
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                {isSyncing
+                  ? 'Sincronizando...'
+                  : formattedSyncTime
+                  ? `Sincronizar (últ. ${formattedSyncTime})`
+                  : 'Sincronizar Supabase'}
               </button>
             )}
           </div>
         ) : (
-          <form
-            onSubmit={handleSavePin}
-            className="rounded-xl bg-taverna-profundo border border-fogueira/40 p-2.5 space-y-2"
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold text-fogueira">
-              <span>{pinEnabled ? 'Alterar ou remover PIN' : 'Definir PIN leve (opcional)'}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setPinPanelOpen(false);
-                  setPinMsg('');
-                }}
-                aria-label="Fechar painel de PIN"
-                className="text-pergaminho/65 hover:text-pergaminho"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <input
-              type="password"
-              value={newPinDraft}
-              onChange={(e) => {
-                setNewPinDraft(e.target.value);
-                setPinMsg('');
-              }}
-              placeholder="PIN (mín. 4 caracteres)"
-              className="w-full rounded-lg bg-nanquim border border-terracota/45 px-2.5 py-1.5 text-xs text-pergaminho"
-            />
-            {pinMsg && <p className="text-[10px] text-fogueira">{pinMsg}</p>}
+          /* PIN leve da Liderança (apenas no fallback localStorage) */
+          !pinPanelOpen ? (
             <div className="flex gap-1.5">
               <button
-                type="submit"
-                className="flex-1 px-2 py-1.5 rounded-md text-xs font-bold bg-fogueira text-nanquim"
+                type="button"
+                onClick={() => setPinPanelOpen(true)}
+                className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-nanquim/80 hover:bg-taverna text-pergaminho/90 border border-terracota/40 transition-colors"
               >
-                Salvar PIN
+                {pinEnabled ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-fogueira" />
+                    PIN ativo
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="w-3.5 h-3.5 text-fogueira" />
+                    PIN da Liderança
+                  </>
+                )}
               </button>
               {pinEnabled && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onClearPin();
-                    setPinPanelOpen(false);
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs bg-nanquim text-pergaminho/80 border border-terracota/40"
+                  onClick={onLockSession}
+                  title="Bloquear painel agora"
+                  className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-urucum/30 hover:bg-urucum text-pergaminho border border-urucum transition-colors"
                 >
-                  <Unlock className="w-3 h-3" />
-                  Desativar
+                  Bloquear
                 </button>
               )}
             </div>
-          </form>
+          ) : (
+            <form
+              onSubmit={handleSavePin}
+              className="rounded-xl bg-taverna-profundo border border-fogueira/40 p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between text-[11px] font-semibold text-fogueira">
+                <span>{pinEnabled ? 'Alterar ou remover PIN' : 'Definir PIN leve (opcional)'}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinPanelOpen(false);
+                    setPinMsg('');
+                  }}
+                  aria-label="Fechar painel de PIN"
+                  className="text-pergaminho/65 hover:text-pergaminho"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <input
+                type="password"
+                value={newPinDraft}
+                onChange={(e) => {
+                  setNewPinDraft(e.target.value);
+                  setPinMsg('');
+                }}
+                placeholder="PIN (mín. 4 caracteres)"
+                className="w-full rounded-lg bg-nanquim border border-terracota/45 px-2.5 py-1.5 text-xs text-pergaminho"
+              />
+              {pinMsg && <p className="text-[10px] text-fogueira">{pinMsg}</p>}
+              <div className="flex gap-1.5">
+                <button
+                  type="submit"
+                  className="flex-1 px-2 py-1.5 rounded-md text-xs font-bold bg-fogueira text-nanquim"
+                >
+                  Salvar PIN
+                </button>
+                {pinEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearPin();
+                      setPinPanelOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs bg-nanquim text-pergaminho/80 border border-terracota/40"
+                  >
+                    <Unlock className="w-3 h-3" />
+                    Desativar
+                  </button>
+                )}
+              </div>
+            </form>
+          )
         )}
 
         <button
@@ -364,38 +428,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
           Exportar snapshot JSON
         </button>
 
-        {!confirmingReset ? (
-          <button
-            type="button"
-            onClick={() => setConfirmingReset(true)}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-taverna-profundo hover:bg-terracota/70 text-pergaminho/90 border border-terracota/45 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restaurar dados iniciais
-          </button>
-        ) : (
-          <div className="rounded-lg bg-urucum/20 border border-urucum p-2.5 space-y-2">
-            <p className="text-[11px] text-pergaminho leading-snug">
-              Restaurar fichas, tarefas iniciais e limpar fila de triagem?
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={handleConfirmReset}
-                className="flex-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-urucum hover:bg-terracota text-pergaminho transition-colors"
-              >
-                Confirmar
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmingReset(false)}
-                className="flex-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-nanquim hover:bg-taverna text-pergaminho/80 border border-terracota/40 transition-colors"
-              >
-                Cancelar
-              </button>
+        {!requiresSupabaseAuth &&
+          (!confirmingReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmingReset(true)}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-taverna-profundo hover:bg-terracota/70 text-pergaminho/90 border border-terracota/45 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restaurar dados iniciais
+            </button>
+          ) : (
+            <div className="rounded-lg bg-urucum/20 border border-urucum p-2.5 space-y-2">
+              <p className="text-[11px] text-pergaminho leading-snug">
+                Restaurar fichas, tarefas iniciais e limpar fila de triagem?
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={handleConfirmReset}
+                  className="flex-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-urucum hover:bg-terracota text-pergaminho transition-colors"
+                >
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="flex-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-nanquim hover:bg-taverna text-pergaminho/80 border border-terracota/40 transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          ))}
         <p className="flex items-center justify-center gap-1.5 text-[10px] text-center text-pergaminho/55 pt-1">
           <Database className="w-3 h-3 text-fogueira/75 shrink-0" />
           <span className="truncate">{adapterLabel}</span>

@@ -123,7 +123,24 @@ export interface IngestionReceipt {
   status: SubmissionProcessingStatus;
   processingMode: IngestionProcessingMode;
   destination: string;
-  portableCode: string;
+  deliveredToCloud: boolean;
+  fallbackUsed: boolean;
+  networkError?: string | null;
+  portableCode: string | null;
+}
+
+export interface LeadershipAuthUser {
+  id: string;
+  email: string;
+  role: string | null;
+  isLeadership: boolean;
+}
+
+export interface LeadershipAuthSession {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  user: LeadershipAuthUser;
 }
 
 export interface LeadershipAccessConfig {

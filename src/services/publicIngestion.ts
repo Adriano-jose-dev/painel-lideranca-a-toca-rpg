@@ -1,6 +1,7 @@
 import type {
   IngestionProcessingMode,
   IngestionReceipt,
+  OptionLetter,
   PublicDiscSubmissionRecord,
   RawDiscSubmissionInput,
 } from '../types/toca.ts';
@@ -9,25 +10,30 @@ import type {
  * CAMADA DE INGESTÃO ANÔNIMA (WRITE-ONLY) PARA O FORMULÁRIO PÚBLICO (?modo=candidato).
  *
  * - Não importa gabarito interpretativo (Seção 3.3), lógica de cálculo nem fichas da equipe.
- * - No MVP local (sem Supabase configurado), grava na fila isolada `toca_rpg_public_submissions_queue_v1`
- *   e gera também um código portátil (`TOCA1:...`) para envio entre dispositivos diferentes até o Supabase entrar.
+ * - Quando VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY estão configurados, envia INSERT anônimo
+ *   direto para `public.disc_submissions` (lote_codigo, discord_id, ticket_id, respostas_disc,
+ *   radar_scores, faixa_etaria) — mantendo o comprovante `TOCA1:` apenas como contingência
+ *   caso falhe a rede.
+ * - Quando as env vars do Supabase não estão configuradas, faz fallback limpo em localStorage.
  */
 export const INGESTION_QUEUE_STORAGE_KEY = 'toca_rpg_public_submissions_queue_v1';
 
-export interface SupabaseIngestionPayload {
-  submission_id: string;
-  submitted_at: string;
-  candidate_input: string;
-  age_bracket: '14-17' | '18+';
-  assessment_date: string;
-  batch_label: string;
+export interface SupabaseDiscSubmissionPayload {
+  lote_codigo: string | null;
+  nome_candidato: string;
+  discord_nick: string;
   discord_id: string | null;
   ticket_id: string | null;
-  raw_answers: Record<number, { mais: string; menos: string }>;
+  faixa_etaria: '14-17' | '18+';
+  data_preenchimento: string;
+  respostas_disc: Record<number, { mais: OptionLetter; menos: OptionLetter }>;
   radar_scores: Record<string, number>;
-  source: 'public_link' | 'leadership_form';
+  origem: 'public_link' | 'leadership_form';
   status: 'pending_triage';
 }
+
+/** Alias mantido por retrocompatibilidade */
+export type SupabaseIngestionPayload = SupabaseDiscSubmissionPayload;
 
 export interface PublicIngestionConfig {
   supabaseUrl?: string;
@@ -35,6 +41,29 @@ export interface PublicIngestionConfig {
   mode?: 'local_queue' | 'supabase_anon_insert' | 'supabase_edge_rpc';
   edgeFunctionPath?: string;
   tableName?: string;
+  fetchImpl?: typeof fetch;
+}
+
+function extractLocalDiscordNick(rawInput: string): string {
+  const cleaned = rawInput.trim();
+  if (!cleaned) return '';
+  const parenMatch = cleaned.match(/\((@?[^()]+)\)\s*$/);
+  if (parenMatch) {
+    const raw = parenMatch[1].trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '_');
+    return raw ? `@${raw}` : '';
+  }
+  const inlineHandle = cleaned.match(/@([a-zA-Z0-9._-]+)/);
+  if (inlineHandle) {
+    return `@${inlineHandle[1].toLowerCase()}`;
+  }
+  return `@${cleaned.toLowerCase().replace(/^@+/, '').replace(/\s+/g, '_')}`;
+}
+
+function extractLocalCandidateName(rawInput: string): string {
+  const cleaned = rawInput.trim();
+  const parenMatch = cleaned.match(/^(.+?)\s*\(@?[^()]+\)\s*$/);
+  if (parenMatch && parenMatch[1].trim()) return parenMatch[1].trim();
+  return cleaned;
 }
 
 export function buildRawSubmissionRecord(
@@ -42,7 +71,11 @@ export function buildRawSubmissionRecord(
   processingMode: IngestionProcessingMode = 'triage_queue',
   timestampIso: string = new Date().toISOString()
 ): PublicDiscSubmissionRecord {
-  const id = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const id =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
   return {
     ...input,
     candidateInput: input.candidateInput.trim(),
@@ -60,19 +93,18 @@ export function buildRawSubmissionRecord(
 
 export function buildSupabaseIngestionPayload(
   record: PublicDiscSubmissionRecord
-): SupabaseIngestionPayload {
+): SupabaseDiscSubmissionPayload {
   return {
-    submission_id: record.id,
-    submitted_at: record.submittedAt,
-    candidate_input: record.candidateInput,
-    age_bracket: record.ageBracket,
-    assessment_date: record.assessmentDate,
-    batch_label: record.batchLabel,
-    discord_id: record.discord_id ?? null,
-    ticket_id: record.ticket_id ?? null,
-    raw_answers: record.rawAnswers,
+    lote_codigo: record.batchLabel.trim() || null,
+    nome_candidato: extractLocalCandidateName(record.candidateInput),
+    discord_nick: extractLocalDiscordNick(record.candidateInput),
+    discord_id: record.discord_id?.trim() || null,
+    ticket_id: record.ticket_id?.trim() || null,
+    faixa_etaria: record.ageBracket,
+    data_preenchimento: record.assessmentDate,
+    respostas_disc: record.rawAnswers,
     radar_scores: record.radar,
-    source: record.source,
+    origem: record.source,
     status: 'pending_triage',
   };
 }
@@ -97,10 +129,16 @@ function decodeBase64Utf8(b64: string): string {
 
 /**
  * Codifica apenas o payload bruto de submissão (sem gabarito!) em um comprovante portátil
- * copiável (`TOCA1:<base64>`) para permitir testar entre dispositivos antes do Supabase.
+ * copiável (`TOCA1:<base64>`) usado como backup de contingência em caso de falha de rede
+ * ou no modo fallback em localStorage.
  */
 export function encodePortableSubmissionCode(record: PublicDiscSubmissionRecord): string {
-  const payload = buildSupabaseIngestionPayload(record);
+  const payload = {
+    ...buildSupabaseIngestionPayload(record),
+    submission_id: record.id,
+    submitted_at: record.submittedAt,
+    candidate_input: record.candidateInput,
+  };
   return `TOCA1:${encodeBase64Utf8(JSON.stringify(payload))}`;
 }
 
@@ -110,23 +148,64 @@ export function decodePortableSubmissionCode(code: string): PublicDiscSubmission
     ? decodeBase64Utf8(trimmed.slice('TOCA1:'.length).trim())
     : trimmed;
 
-  const parsed = JSON.parse(rawJson) as Partial<SupabaseIngestionPayload>;
-  if (!parsed.candidate_input || !parsed.raw_answers || !parsed.radar_scores) {
+  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+
+  const rawAnswers = (parsed.respostas_disc ?? parsed.raw_answers) as
+    | PublicDiscSubmissionRecord['rawAnswers']
+    | undefined;
+  const radar = (parsed.radar_scores ?? parsed.radar) as Record<string, number> | undefined;
+
+  const candidateFromFields =
+    typeof parsed.candidate_input === 'string' && parsed.candidate_input.trim()
+      ? parsed.candidate_input.trim()
+      : typeof parsed.nome_candidato === 'string' && parsed.nome_candidato.trim()
+      ? typeof parsed.discord_nick === 'string' &&
+        parsed.discord_nick.trim() &&
+        !parsed.nome_candidato.includes(parsed.discord_nick)
+        ? `${parsed.nome_candidato.trim()} (${parsed.discord_nick.trim()})`
+        : parsed.nome_candidato.trim()
+      : typeof parsed.discord_nick === 'string'
+      ? parsed.discord_nick.trim()
+      : '';
+
+  if (!candidateFromFields || !rawAnswers || !radar) {
     throw new Error('Código de comprovante inválido ou incompleto.');
   }
 
+  const rawAge = parsed.faixa_etaria ?? parsed.age_bracket;
+  const rawBatch = parsed.lote_codigo ?? parsed.batch_label;
+  const rawDate = parsed.data_preenchimento ?? parsed.assessment_date;
+  const rawSource = parsed.origem ?? parsed.source;
+
   return {
-    id: parsed.submission_id || `sub-imp-${Date.now()}`,
-    submittedAt: parsed.submitted_at || new Date().toISOString(),
-    candidateInput: String(parsed.candidate_input).trim(),
-    ageBracket: parsed.age_bracket === '14-17' ? '14-17' : '18+',
-    assessmentDate: parsed.assessment_date || new Date().toISOString().slice(0, 10),
-    batchLabel: parsed.batch_label ?? '',
-    discord_id: parsed.discord_id ?? null,
-    ticket_id: parsed.ticket_id ?? null,
-    rawAnswers: parsed.raw_answers as PublicDiscSubmissionRecord['rawAnswers'],
-    radar: parsed.radar_scores,
-    source: parsed.source === 'leadership_form' ? 'leadership_form' : 'public_link',
+    id:
+      typeof parsed.submission_id === 'string' && parsed.submission_id
+        ? parsed.submission_id
+        : typeof parsed.id === 'string' && parsed.id
+        ? parsed.id
+        : `sub-imp-${Date.now()}`,
+    submittedAt:
+      typeof parsed.submitted_at === 'string' && parsed.submitted_at
+        ? parsed.submitted_at
+        : new Date().toISOString(),
+    candidateInput: candidateFromFields,
+    ageBracket: rawAge === '14-17' ? '14-17' : '18+',
+    assessmentDate:
+      typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+        ? rawDate.slice(0, 10)
+        : new Date().toISOString().slice(0, 10),
+    batchLabel: typeof rawBatch === 'string' ? rawBatch : '',
+    discord_id:
+      typeof parsed.discord_id === 'string' && parsed.discord_id.trim()
+        ? parsed.discord_id.trim()
+        : null,
+    ticket_id:
+      typeof parsed.ticket_id === 'string' && parsed.ticket_id.trim()
+        ? parsed.ticket_id.trim()
+        : null,
+    rawAnswers,
+    radar,
+    source: rawSource === 'leadership_form' ? 'leadership_form' : 'public_link',
     status: 'pending_triage',
     processingMode: 'triage_queue',
     processedAt: null,
@@ -134,7 +213,7 @@ export function decodePortableSubmissionCode(code: string): PublicDiscSubmission
   };
 }
 
-function readEnvIngestionConfig(): PublicIngestionConfig {
+export function readEnvIngestionConfig(): PublicIngestionConfig {
   const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
   const supabaseUrl = env?.VITE_SUPABASE_URL?.trim();
   const supabaseAnonKey = env?.VITE_SUPABASE_ANON_KEY?.trim();
@@ -149,11 +228,16 @@ function readEnvIngestionConfig(): PublicIngestionConfig {
       mode,
       edgeFunctionPath:
         env?.VITE_SUPABASE_EDGE_FN_PATH?.trim() || '/functions/v1/submit-disc-assessment',
-      tableName: env?.VITE_SUPABASE_SUBMISSIONS_TABLE?.trim() || 'public_disc_submissions',
+      tableName: env?.VITE_SUPABASE_SUBMISSIONS_TABLE?.trim() || 'disc_submissions',
     };
   }
 
   return { mode: 'local_queue' };
+}
+
+export function isSupabaseIngestionConfigured(configOverride?: PublicIngestionConfig): boolean {
+  const cfg = configOverride ?? readEnvIngestionConfig();
+  return Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey && cfg.mode !== 'local_queue');
 }
 
 function appendToLocalIngestionQueue(record: PublicDiscSubmissionRecord): void {
@@ -164,11 +248,87 @@ function appendToLocalIngestionQueue(record: PublicDiscSubmissionRecord): void {
     const current = Array.isArray(parsed) ? (parsed as PublicDiscSubmissionRecord[]) : [];
     window.localStorage.setItem(
       INGESTION_QUEUE_STORAGE_KEY,
-      JSON.stringify([record, ...current])
+      JSON.stringify([record, ...current.filter((item) => item.id !== record.id)])
     );
   } catch {
-    // Ignora falha de quota em navegação privada no MVP local
+    // Ignora falha de quota em navegação privada
   }
+}
+
+const REQUIRED_SUBMISSION_COLUMNS = new Set([
+  'lote_codigo',
+  'discord_id',
+  'ticket_id',
+  'respostas_disc',
+  'radar_scores',
+  'faixa_etaria',
+]);
+
+async function postInsertWithSchemaTolerance(params: {
+  endpoint: string;
+  anonKey: string;
+  payload: SupabaseDiscSubmissionPayload;
+  fetchImpl: typeof fetch;
+}): Promise<void> {
+  const body: Record<string, unknown> = { ...params.payload };
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const response = await params.fetchImpl(params.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: params.anonKey,
+        Authorization: `Bearer ${params.anonKey}`,
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (response.ok) return;
+
+    let errorText = '';
+    try {
+      errorText = await response.text();
+    } catch {
+      errorText = '';
+    }
+
+    // Se a tabela existente no Supabase usar nomes ligeiramente diferentes em colunas auxiliares
+    // (ex.: `nome` no lugar de `nome_candidato`, ou sem `origem`), adapta automaticamente sem perder
+    // as 6 colunas obrigatórias (lote_codigo, discord_id, ticket_id, respostas_disc, radar_scores, faixa_etaria).
+    if (response.status === 400 && errorText.includes('PGRST204')) {
+      const missingColMatch = errorText.match(/Could not find the '([^']+)' column/i);
+      const missingCol = missingColMatch?.[1];
+      if (missingCol && !REQUIRED_SUBMISSION_COLUMNS.has(missingCol) && missingCol in body) {
+        if (missingCol === 'nome_candidato') {
+          body.nome = body.nome_candidato;
+        } else if (missingCol === 'nome') {
+          body.candidate_input = body.nome;
+        }
+        delete body[missingCol];
+        continue;
+      }
+    }
+
+    // Se `status` tiver CHECK constraint diferente (ex.: 'pendente' default no banco), deixa o DEFAULT do Postgres preencher
+    if (
+      (response.status === 400 || response.status === 409) &&
+      errorText.includes('23514') &&
+      errorText.toLowerCase().includes('status') &&
+      'status' in body
+    ) {
+      delete body.status;
+      continue;
+    }
+
+    throw new Error(
+      `Falha ao gravar em public.disc_submissions (HTTP ${response.status})${
+        errorText ? `: ${errorText.slice(0, 180)}` : '.'
+      }`
+    );
+  }
+
+  throw new Error('Não foi possível concluir o INSERT em public.disc_submissions.');
 }
 
 export async function submitPublicDiscSubmission(
@@ -176,73 +336,116 @@ export async function submitPublicDiscSubmission(
   configOverride?: PublicIngestionConfig
 ): Promise<{ record: PublicDiscSubmissionRecord; receipt: IngestionReceipt }> {
   const config = configOverride ?? readEnvIngestionConfig();
+  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
   const processingMode: IngestionProcessingMode =
     config.mode === 'supabase_edge_rpc' ? 'supabase_edge_rpc' : 'triage_queue';
 
   const record = buildRawSubmissionRecord(input, processingMode);
   const supabasePayload = buildSupabaseIngestionPayload(record);
-  const portableCode = encodePortableSubmissionCode(record);
 
   if (config.supabaseUrl && config.supabaseAnonKey && config.mode === 'supabase_edge_rpc') {
-    const endpoint = `${config.supabaseUrl}${config.edgeFunctionPath ?? '/functions/v1/submit-disc-assessment'}`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: config.supabaseAnonKey,
-        Authorization: `Bearer ${config.supabaseAnonKey}`,
-      },
-      body: JSON.stringify(supabasePayload),
-    });
+    const endpoint = `${config.supabaseUrl}${
+      config.edgeFunctionPath ?? '/functions/v1/submit-disc-assessment'
+    }`;
+    try {
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: config.supabaseAnonKey,
+          Authorization: `Bearer ${config.supabaseAnonKey}`,
+        },
+        body: JSON.stringify(supabasePayload),
+      });
 
-    if (!response.ok) {
-      throw new Error(`Falha ao enviar para Edge Function (${response.status}).`);
+      if (!response.ok) {
+        throw new Error(`Falha ao enviar para Edge Function (HTTP ${response.status}).`);
+      }
+
+      return {
+        record,
+        receipt: {
+          submissionId: record.id,
+          submittedAt: record.submittedAt,
+          status: 'pending_triage',
+          processingMode: 'supabase_edge_rpc',
+          destination: 'Supabase Edge Function / RPC (cálculo no servidor)',
+          deliveredToCloud: true,
+          fallbackUsed: false,
+          networkError: null,
+          portableCode: null,
+        },
+      };
+    } catch (err) {
+      const networkError =
+        err instanceof Error ? err.message : 'Falha de rede ao enviar respostas para o Supabase.';
+      appendToLocalIngestionQueue(record);
+      return {
+        record,
+        receipt: {
+          submissionId: record.id,
+          submittedAt: record.submittedAt,
+          status: 'pending_triage',
+          processingMode: 'triage_queue',
+          destination: 'Contingência offline (backup TOCA1: gerado após falha de rede)',
+          deliveredToCloud: false,
+          fallbackUsed: true,
+          networkError,
+          portableCode: encodePortableSubmissionCode(record),
+        },
+      };
     }
-
-    return {
-      record,
-      receipt: {
-        submissionId: record.id,
-        submittedAt: record.submittedAt,
-        status: 'pending_triage',
-        processingMode: 'supabase_edge_rpc',
-        destination: 'Supabase Edge Function / RPC (cálculo no servidor)',
-        portableCode,
-      },
-    };
   }
 
   if (config.supabaseUrl && config.supabaseAnonKey && config.mode === 'supabase_anon_insert') {
-    const table = config.tableName ?? 'public_disc_submissions';
+    const table = config.tableName ?? 'disc_submissions';
     const endpoint = `${config.supabaseUrl}/rest/v1/${table}`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: config.supabaseAnonKey,
-        Authorization: `Bearer ${config.supabaseAnonKey}`,
-        Prefer: 'return=minimal',
-      },
-      body: JSON.stringify(supabasePayload),
-    });
+    try {
+      await postInsertWithSchemaTolerance({
+        endpoint,
+        anonKey: config.supabaseAnonKey,
+        payload: supabasePayload,
+        fetchImpl,
+      });
 
-    if (!response.ok) {
-      throw new Error(`Falha no INSERT anônimo no Supabase (${response.status}).`);
+      return {
+        record,
+        receipt: {
+          submissionId: record.id,
+          submittedAt: record.submittedAt,
+          status: 'pending_triage',
+          processingMode: 'triage_queue',
+          destination: `Supabase (public.${table})`,
+          deliveredToCloud: true,
+          fallbackUsed: false,
+          networkError: null,
+          portableCode: null,
+        },
+      };
+    } catch (err) {
+      const networkError =
+        err instanceof Error
+          ? err.message
+          : 'Sem conexão com o Supabase no momento do envio.';
+      appendToLocalIngestionQueue(record);
+      return {
+        record,
+        receipt: {
+          submissionId: record.id,
+          submittedAt: record.submittedAt,
+          status: 'pending_triage',
+          processingMode: 'triage_queue',
+          destination: 'Contingência offline (backup TOCA1: gerado após falha de rede)',
+          deliveredToCloud: false,
+          fallbackUsed: true,
+          networkError,
+          portableCode: encodePortableSubmissionCode(record),
+        },
+      };
     }
-
-    return {
-      record,
-      receipt: {
-        submissionId: record.id,
-        submittedAt: record.submittedAt,
-        status: 'pending_triage',
-        processingMode: 'triage_queue',
-        destination: `Supabase INSERT anônimo (${table})`,
-        portableCode,
-      },
-    };
   }
 
+  // Fallback localStorage quando VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY não estão setados
   appendToLocalIngestionQueue(record);
 
   return {
@@ -252,8 +455,11 @@ export async function submitPublicDiscSubmission(
       submittedAt: record.submittedAt,
       status: 'pending_triage',
       processingMode: 'triage_queue',
-      destination: 'Fila local de triagem da Liderança (pronta para Supabase INSERT anônimo)',
-      portableCode,
+      destination: 'Fila local de triagem da Liderança (fallback localStorage)',
+      deliveredToCloud: false,
+      fallbackUsed: true,
+      networkError: null,
+      portableCode: encodePortableSubmissionCode(record),
     },
   };
 }

@@ -66,7 +66,9 @@ interface TeamFolderProps {
   selectedMemberId: string | null;
   pendingSubmissions: PublicDiscSubmissionRecord[];
   onRefreshQueue: () => void;
-  onImportPortableCode: (code: string) => { ok: boolean; message: string };
+  onImportPortableCode: (
+    code: string
+  ) => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
   onProcessSubmission: (submissionId: string, mode?: 'isolate' | 'upsert') => void;
   onProcessAllSubmissions: (mode?: 'isolate' | 'upsert') => void;
   onDiscardSubmission: (submissionId: string) => void;
@@ -210,10 +212,10 @@ export const TeamFolder: React.FC<TeamFolderProps> = ({
     [activeMember]
   );
 
-  const handleImportSubmit = (e: React.FormEvent) => {
+  const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!importCode.trim()) return;
-    const res = onImportPortableCode(importCode);
+    const res = await onImportPortableCode(importCode);
     setImportFeedback(res);
     if (res.ok) {
       setImportCode('');

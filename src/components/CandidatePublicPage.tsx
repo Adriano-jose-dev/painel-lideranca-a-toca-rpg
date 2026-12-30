@@ -61,11 +61,23 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isRetryingCloud, setIsRetryingCloud] = useState(false);
   const [sessionSubmissionsCount, setSessionSubmissionsCount] = useState(0);
   const [submittedConfirmation, setSubmittedConfirmation] = useState<{
     candidateLabel: string;
     assessmentDate: string;
     receipt: IngestionReceipt;
+    lastRawInput: {
+      candidateInput: string;
+      ageBracket: AgeBracket;
+      assessmentDate: string;
+      batchLabel: string;
+      discord_id: string | null;
+      ticket_id: string | null;
+      rawAnswers: Record<number, { mais: OptionLetter; menos: OptionLetter }>;
+      radar: Record<string, number>;
+      source: 'public_link';
+    };
   } | null>(null);
 
   const completedScenariosCount = useMemo(
@@ -183,7 +195,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
       const rawAnswers = extractCompletedRawAnswers(answers);
       const completedRadar = extractCompletedRadarScores(radarScores);
 
-      const { receipt } = await submitPublicDiscSubmission({
+      const rawInput = {
         candidateInput: candidateInput.trim(),
         ageBracket,
         assessmentDate,
@@ -192,8 +204,10 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
         ticket_id: ticketId,
         rawAnswers,
         radar: completedRadar,
-        source: 'public_link',
-      });
+        source: 'public_link' as const,
+      };
+
+      const { receipt } = await submitPublicDiscSubmission(rawInput);
 
       setValidationErrors([]);
       setMissingScenarios([]);
@@ -203,6 +217,7 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
         candidateLabel: candidateInput.trim(),
         assessmentDate,
         receipt,
+        lastRawInput: rawInput,
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -213,6 +228,17 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
       );
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleRetryCloudSubmission = async () => {
+    if (!submittedConfirmation) return;
+    setIsRetryingCloud(true);
+    try {
+      const { receipt } = await submitPublicDiscSubmission(submittedConfirmation.lastRawInput);
+      setSubmittedConfirmation((prev) => (prev ? { ...prev, receipt } : null));
+    } finally {
+      setIsRetryingCloud(false);
     }
   };
 
@@ -248,21 +274,37 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
         <div className="max-w-5xl mx-auto">
           {submittedConfirmation ? (
             <section className="toca-card rounded-2xl p-6 md:p-8 max-w-2xl mx-auto text-center space-y-5 border-fogueira/50">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-musgo/30 border border-musgo flex items-center justify-center">
-                <CheckCircle2 className="w-9 h-9 text-fogueira" />
+              <div
+                className={`w-16 h-16 mx-auto rounded-2xl border flex items-center justify-center ${
+                  submittedConfirmation.receipt.networkError
+                    ? 'bg-urucum/25 border-fogueira/70'
+                    : 'bg-musgo/30 border-musgo'
+                }`}
+              >
+                {submittedConfirmation.receipt.networkError ? (
+                  <AlertTriangle className="w-9 h-9 text-fogueira" />
+                ) : (
+                  <CheckCircle2 className="w-9 h-9 text-fogueira" />
+                )}
               </div>
 
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-fogueira">
-                  Envio Recebido com Sigilo
+                  {submittedConfirmation.receipt.deliveredToCloud
+                    ? 'Envio Recebido na Nuvem com Sigilo'
+                    : submittedConfirmation.receipt.networkError
+                    ? 'Contingência Ativada · Falha de Rede'
+                    : 'Envio Recebido com Sigilo'}
                 </p>
                 <h1 className="font-heading text-2xl font-extrabold text-pergaminho">
                   Obrigado, {submittedConfirmation.candidateLabel}!
                 </h1>
                 <p className="text-sm text-pergaminho/80 leading-relaxed max-w-lg mx-auto">
-                  Suas respostas do Questionário DISC e do Radar de Aptidões Práticas foram
-                  registradas. A apuração do gabarito acontece exclusivamente na área da liderança
-                  d’A Toca RPG.
+                  {submittedConfirmation.receipt.deliveredToCloud
+                    ? 'Suas respostas do Questionário DISC e do Radar de Aptidões Práticas foram gravadas com segurança no banco da liderança d’A Toca RPG. Não é necessário enviar nenhum código adicional.'
+                    : submittedConfirmation.receipt.networkError
+                    ? 'Houve uma instabilidade de rede ao tentar gravar no servidor. Suas respostas não foram perdidas — você pode tentar reenviar agora ou copiar o comprovante de contingência abaixo para enviar à liderança.'
+                    : 'Suas respostas do Questionário DISC e do Radar de Aptidões Práticas foram registradas no modo local. A apuração acontece exclusivamente na área da liderança d’A Toca RPG.'}
                 </p>
               </div>
 
@@ -273,48 +315,72 @@ export const CandidatePublicPage: React.FC<CandidatePublicPageProps> = ({
                 <span>· Envios nesta sessão: {sessionSubmissionsCount}</span>
               </div>
 
-              {/* Comprovante portátil para envio entre dispositivos no MVP sem banco em nuvem */}
-              {submittedConfirmation.receipt.processingMode === 'triage_queue' && (
-                <div className="rounded-xl bg-nanquim/80 border border-fogueira/35 p-4 text-left space-y-2.5">
-                  <p className="text-xs font-bold text-fogueira">
-                    Comprovante de envio (caso tenha preenchido em outro aparelho/navegador)
-                  </p>
-                  <p className="text-[11px] text-pergaminho/75 leading-relaxed">
-                    Se o painel da Liderança estiver aberto no <strong>mesmo navegador</strong>, sua
-                    ficha já entrou automaticamente. Se você preencheu em outro celular ou PC (nesta
-                    fase MVP sem banco em nuvem), copie o código abaixo e envie à liderança para
-                    importar na hora:
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      aria-label="Código portátil do comprovante de envio"
-                      value={submittedConfirmation.receipt.portableCode}
-                      className="flex-1 min-w-0 rounded-lg bg-taverna-profundo border border-terracota/40 px-2.5 py-1.5 text-[11px] font-mono text-pergaminho/85"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopyPortableCode(submittedConfirmation.receipt.portableCode)
-                      }
-                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-fogueira text-nanquim hover:bg-fogueira/90"
-                    >
-                      {copiedCode ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          Copiado!
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          Copiar código
-                        </>
+              {/* Comprovante TOCA1: exibido SOMENTE em caso de falha de rede (contingência) ou fallback local sem Supabase */}
+              {!submittedConfirmation.receipt.deliveredToCloud &&
+                submittedConfirmation.receipt.portableCode && (
+                  <div
+                    className={`rounded-xl bg-nanquim/80 border p-4 text-left space-y-2.5 ${
+                      submittedConfirmation.receipt.networkError
+                        ? 'border-urucum'
+                        : 'border-fogueira/35'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-fogueira">
+                      {submittedConfirmation.receipt.networkError
+                        ? 'Backup de contingência (TOCA1:) — falha de conexão com o servidor'
+                        : 'Comprovante de contingência (modo local sem banco em nuvem)'}
+                    </p>
+                    {submittedConfirmation.receipt.networkError && (
+                      <p className="text-[11px] text-pergaminho/75 leading-relaxed">
+                        Detalhe técnico: {submittedConfirmation.receipt.networkError}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-pergaminho/75 leading-relaxed">
+                      {submittedConfirmation.receipt.networkError
+                        ? 'Tente reenviar para a nuvem abaixo ou copie o código TOCA1: e envie no chat/ticket da liderança para importação imediata:'
+                        : 'Se o painel da Liderança estiver no mesmo navegador, sua ficha já entrou automaticamente. Em outro aparelho, copie o código abaixo e envie à liderança:'}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        aria-label="Código portátil do comprovante de envio"
+                        value={submittedConfirmation.receipt.portableCode}
+                        className="flex-1 min-w-[200px] rounded-lg bg-taverna-profundo border border-terracota/40 px-2.5 py-1.5 text-[11px] font-mono text-pergaminho/85"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyPortableCode(submittedConfirmation.receipt.portableCode ?? '')
+                        }
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-fogueira text-nanquim hover:bg-fogueira/90"
+                      >
+                        {copiedCode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            Copiado!
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copiar código
+                          </>
+                        )}
+                      </button>
+                      {submittedConfirmation.receipt.networkError && (
+                        <button
+                          type="button"
+                          onClick={handleRetryCloudSubmission}
+                          disabled={isRetryingCloud}
+                          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-urucum hover:bg-terracota text-pergaminho disabled:opacity-60"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          {isRetryingCloud ? 'Reenviando...' : 'Tentar reenviar'}
+                        </button>
                       )}
-                    </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               <div className="pt-2 flex justify-center">
                 <button

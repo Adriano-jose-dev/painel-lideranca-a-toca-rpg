@@ -912,8 +912,13 @@ export function upsertMemberFromAssessment(
     }
   }
 
+  const generatedId =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `member-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
   const created: TeamMember = {
-    id: `member-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: generatedId,
     name: name || discordNick.replace(/^@/, ''),
     discordNick: discordNick || `@${targetKey}`,
     discord_id: payload.discord_id ?? null,

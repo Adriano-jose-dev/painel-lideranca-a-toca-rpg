@@ -11,11 +11,16 @@ import { createSeedMembers, createSeedTasks } from '../data/seedData.ts';
 import {
   decodePortableSubmissionCode,
   encodePortableSubmissionCode,
+  submitPublicDiscSubmission,
 } from '../services/publicIngestion.ts';
 import {
   CURRENT_SCHEMA_VERSION,
+  LocalStorageTocaRepository,
+  SupabaseTocaRepository,
   buildRawSubmissionRecord,
   buildSupabaseIngestionPayload,
+  createTocaRepository,
+  hasLeadershipRole,
   hashLeadershipPin,
   migrateLegacyTaskStatus,
   migratePersistedState,
@@ -746,11 +751,17 @@ test('18. Payload de ingestão anônima e comprovante portátil (TOCA1:<base64>)
   assert.equal('disc' in record, false);
 
   const supabasePayload = buildSupabaseIngestionPayload(record);
-  assert.equal(supabasePayload.candidate_input, 'Marina "Coruja" (@marina_pub)');
-  assert.equal(supabasePayload.source, 'public_link');
+  assert.equal(supabasePayload.nome_candidato, 'Marina "Coruja"');
+  assert.equal(supabasePayload.discord_nick, '@marina_pub');
+  assert.equal(supabasePayload.lote_codigo, 'Turma Pública');
+  assert.equal(supabasePayload.faixa_etaria, '18+');
+  assert.equal(supabasePayload.discord_id, '555666777888999000');
+  assert.equal(supabasePayload.ticket_id, 'ticket-0108');
+  assert.equal(supabasePayload.origem, 'public_link');
   assert.equal(supabasePayload.status, 'pending_triage');
   assert.equal('disc' in supabasePayload, false);
-  assert.equal(Object.keys(supabasePayload.raw_answers).length, 16);
+  assert.equal(Object.keys(supabasePayload.respostas_disc).length, 16);
+  assert.equal(Object.keys(supabasePayload.radar_scores).length, 8);
 
   const portable = encodePortableSubmissionCode(record);
   assert.ok(portable.startsWith('TOCA1:'));
@@ -841,4 +852,298 @@ test('20. Hash de PIN leve da Liderança é determinístico e diferencia senhas 
   assert.equal(h1, h2);
   assert.notEqual(h1, h3);
   assert.match(h1, /^pin_[0-9a-f]{8}$/);
+});
+
+test('21. Supabase INSERT público (public.disc_submissions): envia colunas oficiais e omite TOCA1: quando nuvem responde OK', async () => {
+  const captured: Array<{ url: string; method: string; headers: Headers; body: Record<string, unknown> }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    captured.push({
+      url,
+      method: init?.method ?? 'GET',
+      headers: new Headers(init?.headers),
+      body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+    });
+    return new Response(null, { status: 201 });
+  };
+
+  const radar: Record<string, number> = { r1: 5, r2: 4, r3: 3, r4: 4, r5: 5, r6: 3, r7: 4, r8: 5 };
+  const { receipt } = await submitPublicDiscSubmission(
+    {
+      candidateInput: 'Helena "Brisa" (@brisa_toca)',
+      ageBracket: '18+',
+      assessmentDate: '2026-12-30',
+      batchLabel: 'Lote-2026-12',
+      discord_id: '123456789012345678',
+      ticket_id: 'ticket-0777',
+      rawAnswers: buildUniformCompletedRawAnswers('I', 'C'),
+      radar,
+      source: 'public_link',
+    },
+    {
+      supabaseUrl: 'https://demo-toca.supabase.co',
+      supabaseAnonKey: 'anon-test-key',
+      mode: 'supabase_anon_insert',
+      tableName: 'disc_submissions',
+      fetchImpl: mockFetch,
+    }
+  );
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].url, 'https://demo-toca.supabase.co/rest/v1/disc_submissions');
+  assert.equal(captured[0].method, 'POST');
+  assert.equal(captured[0].headers.get('apikey'), 'anon-test-key');
+  assert.equal(captured[0].headers.get('authorization'), 'Bearer anon-test-key');
+  assert.equal(captured[0].body.lote_codigo, 'Lote-2026-12');
+  assert.equal(captured[0].body.discord_id, '123456789012345678');
+  assert.equal(captured[0].body.ticket_id, 'ticket-0777');
+  assert.equal(captured[0].body.faixa_etaria, '18+');
+  assert.equal(Object.keys(captured[0].body.respostas_disc as object).length, 16);
+  assert.equal((captured[0].body.radar_scores as Record<string, number>).r1, 5);
+
+  assert.equal(receipt.deliveredToCloud, true);
+  assert.equal(receipt.fallbackUsed, false);
+  assert.equal(receipt.networkError, null);
+  assert.equal(receipt.portableCode, null);
+});
+
+test('22. Contingência TOCA1: em falha de rede no INSERT do Supabase gera backup copiável sem perder dados', async () => {
+  const failingFetch: typeof fetch = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  const radar: Record<string, number> = { r1: 4, r2: 5, r3: 4, r4: 3, r5: 4, r6: 4, r7: 5, r8: 4 };
+  const { receipt } = await submitPublicDiscSubmission(
+    {
+      candidateInput: 'Lucas "Chama" (@chama_offline)',
+      ageBracket: '14-17',
+      assessmentDate: '2026-12-30',
+      batchLabel: 'Lote-Offline',
+      discord_id: '999888777666555444',
+      ticket_id: 'ticket-offline-1',
+      rawAnswers: buildUniformCompletedRawAnswers('S', 'D'),
+      radar,
+      source: 'public_link',
+    },
+    {
+      supabaseUrl: 'https://demo-toca.supabase.co',
+      supabaseAnonKey: 'anon-test-key',
+      mode: 'supabase_anon_insert',
+      tableName: 'disc_submissions',
+      fetchImpl: failingFetch,
+    }
+  );
+
+  assert.equal(receipt.deliveredToCloud, false);
+  assert.equal(receipt.fallbackUsed, true);
+  assert.match(receipt.networkError ?? '', /Failed to fetch/);
+  assert.ok(receipt.portableCode?.startsWith('TOCA1:'));
+
+  const decoded = decodePortableSubmissionCode(receipt.portableCode!);
+  assert.equal(decoded.candidateInput, 'Lucas "Chama" (@chama_offline)');
+  assert.equal(decoded.batchLabel, 'Lote-Offline');
+  assert.equal(decoded.ageBracket, '14-17');
+  assert.equal(decoded.discord_id, '999888777666555444');
+  assert.equal(decoded.ticket_id, 'ticket-offline-1');
+  assert.equal(decoded.rawAnswers[1].mais, 'S');
+});
+
+test('23. Supabase Auth exige role=lideranca: bloqueia conta comum e impede leitura sem sessão', async () => {
+  assert.equal(
+    hasLeadershipRole({ id: 'u1', email: 'membro@toca.com', role: 'authenticated', app_metadata: {} }),
+    false
+  );
+  assert.equal(
+    hasLeadershipRole({
+      id: 'u2',
+      email: 'sawa@toca.com',
+      role: 'authenticated',
+      app_metadata: { role: 'lideranca' },
+    }),
+    true
+  );
+
+  const calledUrls: string[] = [];
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calledUrls.push(url);
+    if (url.includes('/auth/v1/token?grant_type=password')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'jwt-common-user',
+          refresh_token: 'ref-common',
+          expires_in: 3600,
+          user: {
+            id: 'user-common',
+            email: 'visitante@toca.com',
+            role: 'authenticated',
+            app_metadata: { role: 'batedor' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  const repo = new SupabaseTocaRepository({
+    supabaseUrl: 'https://demo-toca.supabase.co',
+    supabaseAnonKey: 'anon-test-key',
+    fetchImpl: mockFetch,
+  });
+
+  // Sem sessão, qualquer leitura das tabelas da Liderança é bloqueada antes de tocar na rede
+  await assert.rejects(
+    () => repo.syncLeadershipData(repo.loadState()),
+    /role=lideranca/i
+  );
+  assert.equal(calledUrls.length, 0);
+
+  // Login de conta comum (role != lideranca) é rejeitado e deslogado
+  await assert.rejects(
+    () => repo.signInWithPassword('visitante@toca.com', 'senha123'),
+    /role=lideranca/i
+  );
+  assert.ok(calledUrls.some((u) => u.includes('/auth/v1/logout')));
+});
+
+test('24. SupabaseTocaRepository autenticado (role=lideranca): carrega tabelas, auto-ingere disc_submissions e persiste CRUD', async () => {
+  const requests: Array<{ url: string; method: string; auth: string | null; body?: unknown }> = [];
+  const seedTask = createSeedTasks('2026-12-30')[0];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = init?.method ?? 'GET';
+    const headers = new Headers(init?.headers);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ url, method, auth: headers.get('authorization'), body });
+
+    if (url.includes('/auth/v1/token?grant_type=password')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'jwt-sawa-lideranca',
+          refresh_token: 'ref-sawa',
+          expires_in: 3600,
+          user: {
+            id: 'user-sawa',
+            email: 'sawa@atocarpg.com',
+            role: 'authenticated',
+            app_metadata: { role: 'lideranca' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/rest/v1/disc_submissions') && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'sub-cloud-1',
+            created_at: '2026-12-30T03:00:00.000Z',
+            nome_candidato: 'Dante "Fogo"',
+            discord_nick: '@dante_cloud',
+            lote_codigo: 'Lote-Cloud-01',
+            discord_id: '444555666777888999',
+            ticket_id: 'ticket-cloud-9',
+            faixa_etaria: '18+',
+            data_preenchimento: '2026-12-30',
+            respostas_disc: buildUniformCompletedRawAnswers('D', 'S'),
+            radar_scores: { r1: 3, r2: 3, r3: 4, r4: 5, r5: 5, r6: 4, r7: 4, r8: 4 },
+            origem: 'public_link',
+            status: 'pending_triage',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/rest/v1/team_members') && method === 'GET') {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('/rest/v1/weekly_tasks') && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: seedTask.id,
+            title: seedTask.title,
+            day: seedTask.day,
+            due_date: seedTask.dueDate,
+            category: seedTask.category,
+            recurring_weekly: seedTask.recurringWeekly,
+            completed: seedTask.completed,
+            completed_dates: seedTask.completedDates,
+            status: seedTask.status,
+            review_type: seedTask.reviewType,
+            reactions: seedTask.reactions,
+            priority: seedTask.priority,
+            assignee: seedTask.assignee,
+            tags: seedTask.tags,
+            observations: seedTask.observations,
+            created_at: seedTask.createdAt,
+            updated_at: seedTask.updatedAt,
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(null, { status: 204 });
+  };
+
+  const repo = new SupabaseTocaRepository({
+    supabaseUrl: 'https://demo-toca.supabase.co',
+    supabaseAnonKey: 'anon-test-key',
+    fetchImpl: mockFetch,
+  });
+
+  const session = await repo.signInWithPassword('sawa@atocarpg.com', 'segredo-guarda');
+  assert.equal(session.user.email, 'sawa@atocarpg.com');
+  assert.equal(session.user.isLeadership, true);
+
+  const synced = await repo.syncLeadershipData(repo.loadState(), { autoIngest: true, mode: 'isolate' });
+  assert.equal(synced.createdMembers.length, 1);
+  assert.equal(synced.state.members.length, 1);
+  assert.equal(synced.state.tasks.length, 1);
+  assert.equal(synced.state.members[0].discordNick, '@dante_cloud');
+  assert.equal(synced.state.members[0].discord_id, '444555666777888999');
+  assert.equal(synced.state.members[0].ticket_id, 'ticket-cloud-9');
+  assert.equal(synced.state.members[0].disc.predominant, 'D');
+  assert.equal(synced.queue[0].status, 'processed');
+
+  // Motor dinâmico em "T" funciona direto sobre a ficha ingerida da nuvem (D + R4/R5/R6 altos -> FOCO_C)
+  const cross = analyzeMemberCrossReference(synced.state.members[0]);
+  assert.equal(cross.estagio_atual, 'DIA_1');
+  assert.equal(cross.linha_vertical_recomendada, 'FOCO_C');
+
+  // Verifica que enviou Bearer JWT da Liderança no upsert de team_members e patch de disc_submissions
+  const memberPost = requests.find((r) => r.url.includes('/rest/v1/team_members') && r.method === 'POST');
+  const subPatch = requests.find((r) => r.url.includes('/rest/v1/disc_submissions?id=eq.sub-cloud-1') && r.method === 'PATCH');
+  assert.ok(memberPost);
+  assert.equal(memberPost.auth, 'Bearer jwt-sawa-lideranca');
+  assert.ok(subPatch);
+  assert.equal(subPatch.auth, 'Bearer jwt-sawa-lideranca');
+
+  // SignOut limpa a sessão e bloqueia novamente leituras
+  await repo.signOut();
+  await assert.rejects(() => repo.syncLeadershipData(synced.state), /role=lideranca/i);
+});
+
+test('25. Factory createTocaRepository alterna entre Supabase e fallback localStorage conforme env vars', () => {
+  const localRepo = createTocaRepository(null);
+  assert.equal(localRepo instanceof LocalStorageTocaRepository, true);
+  assert.equal(localRepo.requiresSupabaseAuth(), false);
+  assert.equal(localRepo.getAdapterInfo().provider, 'localStorage');
+
+  const cloudRepo = createTocaRepository({
+    supabaseUrl: 'https://demo-toca.supabase.co',
+    supabaseAnonKey: 'anon-key',
+  });
+  assert.equal(cloudRepo instanceof SupabaseTocaRepository, true);
+  assert.equal(cloudRepo.requiresSupabaseAuth(), true);
+  assert.equal(cloudRepo.getAdapterInfo().provider, 'supabase');
 });
