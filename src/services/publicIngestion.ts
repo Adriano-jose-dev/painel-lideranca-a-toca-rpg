@@ -264,6 +264,22 @@ const REQUIRED_SUBMISSION_COLUMNS = new Set([
   'faixa_etaria',
 ]);
 
+function buildSupabasePublicHeaders(
+  anonKey: string,
+  extra: Record<string, string> = {}
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: anonKey,
+    ...extra,
+  };
+  // Novas chaves Publishable do Supabase (sb_publishable_...) não são JWT e não devem ir em Authorization: Bearer
+  if (!anonKey.startsWith('sb_publishable_')) {
+    headers.Authorization = `Bearer ${anonKey}`;
+  }
+  return headers;
+}
+
 async function postInsertWithSchemaTolerance(params: {
   endpoint: string;
   anonKey: string;
@@ -275,12 +291,7 @@ async function postInsertWithSchemaTolerance(params: {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const response = await params.fetchImpl(params.endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: params.anonKey,
-        Authorization: `Bearer ${params.anonKey}`,
-        Prefer: 'return=minimal',
-      },
+      headers: buildSupabasePublicHeaders(params.anonKey, { Prefer: 'return=minimal' }),
       body: JSON.stringify(body),
     });
 
@@ -350,11 +361,7 @@ export async function submitPublicDiscSubmission(
     try {
       const response = await fetchImpl(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: config.supabaseAnonKey,
-          Authorization: `Bearer ${config.supabaseAnonKey}`,
-        },
+        headers: buildSupabasePublicHeaders(config.supabaseAnonKey),
         body: JSON.stringify(supabasePayload),
       });
 
